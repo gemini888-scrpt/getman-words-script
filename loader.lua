@@ -1,4 +1,4 @@
--- getman words (smooth obsidian UI + quote + Discord + min/max len + click letter priority + pure legit)
+-- getman words (smooth obsidian UI + quote + Discord + min/max len + click prio + self-learning)
 getgenv().__GWGen = (getgenv().__GWGen or 0) + 1
 local GEN = getgenv().__GWGen
 local function alive() return getgenv().__GWGen == GEN end
@@ -24,6 +24,8 @@ local MODES = {
 local BAD_END = { ["й"]=true, ["ь"]=true, ["ъ"]=true, ["ы"]=true }
 local PRIO_LIST = { "", "а","б","в","г","д","е","ж","з","и","й","к","л","м","н","о","п","р","с","т","у","ф","х","ц","ч","ш","щ","э","ю","я" }
 local CACHE = "getman_words_v4.txt"
+local LEARN_FILE = "getman_learned.txt"
+local BAD_FILE = "getman_bad.txt"
 
 local function rnd(a, b) return a + (b - a) * math.random() end
 local function uLen(s) local ok, c = pcall(utf8.len, s) return ok and c or 0 end
@@ -83,26 +85,85 @@ local function typoChar(ch)
 	return KB_LIST[math.random(1, #KB_LIST)]
 end
 
--- === СЛОВАРЬ (СТРОГО ЧИСТЫЕ СУЩЕСТВИТЕЛЬНЫЕ + ПОДДЕРЖКА Е/Ё) ===
-local Dict = getgenv().__GWDictV4 or { b = {}, total = 0, ok = false }
+-- === СЛОВАРЬ + САМООБУЧЕНИЕ ===
+local Dict = getgenv().__GWDictV4 or { b = {}, seen = {}, bad = {}, learned = {}, total = 0, ok = false }
+Dict.seen = Dict.seen or {}
+Dict.bad = Dict.bad or {}
+Dict.learned = Dict.learned or {}
+
+local function safeRead(path)
+	if type(readfile) ~= "function" then return nil end
+	local ok, data = pcall(readfile, path)
+	return (ok and type(data) == "string") and data or nil
+end
+
+local function appendLine(path, line, listTbl)
+	if type(appendfile) == "function" then
+		if pcall(appendfile, path, line .. "\n") then return end
+	end
+	if type(writefile) == "function" and listTbl then
+		pcall(writefile, path, table.concat(listTbl, "\n") .. "\n")
+	end
+end
+
+local function addWordToMemory(w)
+	if w and not Dict.seen[w] and not Dict.bad[w] then
+		Dict.seen[w] = true
+		local k = string.sub(w, 1, 2)
+		Dict.b[k] = Dict.b[k] or {}
+		table.insert(Dict.b[k], w)
+		Dict.total += 1
+		return true
+	end
+	return false
+end
+
+local function learnWord(raw)
+	local w = clean(raw)
+	if w and Dict.ok and addWordToMemory(w) then
+		table.insert(Dict.learned, w)
+		appendLine(LEARN_FILE, w, Dict.learned)
+	end
+end
+
+local function banWord(raw)
+	local w = clean(raw)
+	if w and not Dict.bad[w] then
+		Dict.bad[w] = true
+		Dict.badList = Dict.badList or {}
+		table.insert(Dict.badList, w)
+		appendLine(BAD_FILE, w, Dict.badList)
+	end
+end
+
 local function loadDict()
 	if Dict.ok then return end
-	local seen = {}
-	local function addWord(w)
-		if w and not seen[w] then
-			seen[w] = true
-			local k = string.sub(w, 1, 2)
-			Dict.b[k] = Dict.b[k] or {}
-			table.insert(Dict.b[k], w)
-			Dict.total += 1
-			return true
+
+	local badRaw = safeRead(BAD_FILE)
+	Dict.badList = {}
+	if badRaw then
+		for line in string.gmatch(badRaw, "[^\r\n]+") do
+			local w = clean(line)
+			if w and not Dict.bad[w] then
+				Dict.bad[w] = true
+				table.insert(Dict.badList, w)
+			end
 		end
-		return false
 	end
 
-	local saved = (type(readfile) == "function") and pcall(readfile, CACHE) and readfile(CACHE) or nil
+	local learnedRaw = safeRead(LEARN_FILE)
+	if learnedRaw then
+		for line in string.gmatch(learnedRaw, "[^\r\n]+") do
+			local w = clean(line)
+			if addWordToMemory(w) then
+				table.insert(Dict.learned, w)
+			end
+		end
+	end
+
+	local saved = safeRead(CACHE)
 	if saved and #saved > 50000 then
-		for line in string.gmatch(saved, "[^\r\n]+") do addWord(clean(line)) end
+		for line in string.gmatch(saved, "[^\r\n]+") do addWordToMemory(clean(line)) end
 		Dict.ok = true
 		getgenv().__GWDictV4 = Dict
 		return
@@ -130,7 +191,7 @@ local function loadDict()
 	if freqRaw and #allNouns > 0 then
 		for line in string.gmatch(freqRaw, "[^\r\n]+") do
 			local w = clean(line:match("^(%S+)") or line)
-			if w and nounSet[w] and addWord(w) then
+			if w and nounSet[w] and addWordToMemory(w) then
 				ordered[#ordered+1] = w
 			end
 		end
@@ -141,7 +202,7 @@ local function loadDict()
 		return wa < wb
 	end)
 	for _, w in ipairs(allNouns) do
-		if addWord(w) then ordered[#ordered+1] = w end
+		if addWordToMemory(w) then ordered[#ordered+1] = w end
 	end
 	if type(writefile) == "function" and #ordered > 1000 then
 		pcall(writefile, CACHE, table.concat(ordered, "\n"))
@@ -151,11 +212,17 @@ local function loadDict()
 end
 task.spawn(loadDict)
 
--- === ЛОГИКА ИГРЫ (БЕЗ ПЕРЕБИВАНИЯ СЛОВ И С ЧЕЛОВЕЧЕСКИМ ТАЙМИНГОМ) ===
+-- === ЛОГИКА ИГРЫ (БЕЗ ИЗМЕНЕНИЙ + АВТО-ОБУЧЕНИЕ) ===
 local G = { phase = "lobby", let = "", you = nil, turn = nil, tid = nil, rnd = 0, gen = 0, at = 0, ch = nil, chr = nil, tSeq = 0 }
 local S = { used = {}, bad = {}, req = 0, tr = 0, tKey = nil, cKey = nil, pend = nil, plan = nil, last = "-", won = 0 }
 
-local function mark(w) local c = clean(w) if c then S.used[c] = true end end
+local function mark(w)
+	local c = clean(w)
+	if c then
+		S.used[c] = true
+		learnWord(c)
+	end
+end
 
 State.OnClientEvent:Connect(function(p)
 	if not alive() or type(p) ~= "table" then return end
@@ -177,7 +244,12 @@ State.OnClientEvent:Connect(function(p)
 		if w then mark(w) if S.pend and S.pend.w == w then S.won += 1 S.pend = nil end end
 	elseif p.kind == "invalid" or p.kind == "wordRejected" then
 		if S.pend then
-			if p.reason == "used" then mark(S.pend.w) elseif S.pend.w then S.bad[S.pend.w] = true end
+			if p.reason == "used" then
+				mark(S.pend.w)
+			elseif S.pend.w then
+				S.bad[S.pend.w] = true
+				banWord(S.pend.w)
+			end
 			S.pend = nil
 		end
 	elseif p.kind == "result" then
@@ -201,7 +273,7 @@ local function pick(pref)
 	local L, pr = #p, Cfg.prio
 	local fbPrio, fb1, fb2, fb3 = nil, nil, nil, nil
 	for _, w in ipairs(b) do
-		if #w > L and string.sub(w, 1, L) == p and not S.used[w] and not S.bad[w] then
+		if #w > L and string.sub(w, 1, L) == p and not S.used[w] and not S.bad[w] and not Dict.bad[w] then
 			local len = uLen(w)
 			local okLen = (len >= Cfg.minL and len <= Cfg.maxL)
 			local lastCh = string.sub(w, -2)
