@@ -1,4 +1,4 @@
--- getman words v2.2 (merged dicts v7 + yo support + learned priority + Lua 5.1 + obsidian UI)
+-- getman words v2.2 (4 merged dicts v8 + yo support + learned priority + Lua 5.1 + obsidian UI)
 if type(getgenv) == "function" and type(getgenv().__GWCleanup) == "function" then
 	pcall(getgenv().__GWCleanup)
 end
@@ -27,7 +27,7 @@ local function bind(sig, fn)
 end
 
 local CFG_FILE = "getman_cfg_v2.json"
-local CACHE = "getman_words_v7.txt"
+local CACHE = "getman_words_v8.txt"
 local LEARN_FILE = "getman_learned.txt"
 local BAD_FILE = "getman_bad.txt"
 local notify
@@ -41,22 +41,33 @@ local function showToast(msg)
 	end
 end
 
--- 1-й и 2-й источники: чистые существительные
--- 3-й источник: расширенная база 50k (фильтруется от глаголов и прилагательных)
 local DICT_SOURCES = {
-	{ url = "https://raw.githubusercontent.com/Harrix/Russian-Nouns/main/dist/russian_nouns.txt", pureNouns = true },
-	{ url = "https://raw.githubusercontent.com/Badestrand/russian-dictionary/master/nouns.csv", pureNouns = true },
-	{ url = "https://raw.githubusercontent.com/hingston/russian/master/50000-russian-words.txt", pureNouns = false },
+	{ name = "Harrix",   url = "https://raw.githubusercontent.com/Harrix/Russian-Nouns/main/dist/russian_nouns.txt", pureNouns = true,  maxLines = 200000 },
+	{ name = "Hunspell", url = "https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/ru/index.dic", pureNouns = false, maxLines = 200000, stripSlash = true },
+	{ name = "Hingston", url = "https://raw.githubusercontent.com/hingston/russian/master/100000-russian-words.txt", pureNouns = false, maxLines = 150000 },
+	{ name = "FreqFull", url = "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/ru/ru_full.txt", pureNouns = false, maxLines = 120000 },
 }
 local FREQ_URL = "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/ru/ru_50k.txt"
 
 local NON_NOUN_2 = {
-	["ть"]=true, ["ти"]=true, ["ый"]=true, ["ий"]=true, ["ой"]=true,
+	["ть"]=true, ["ти"]=true, ["чь"]=true,
+	["ый"]=true, ["ий"]=true, ["ой"]=true,
 	["ая"]=true, ["яя"]=true, ["ое"]=true, ["ее"]=true, ["ые"]=true, ["ие"]=true,
+	["ую"]=true, ["юю"]=true, ["ых"]=true, ["их"]=true,
+	["ов"]=true, ["ев"]=true, ["ёв"]=true, ["ах"]=true, ["ях"]=true,
+	["ет"]=true, ["ёт"]=true, ["ит"]=true, ["ут"]=true, ["ют"]=true,
 }
 local NON_NOUN_3 = {
-	["ться"]=true, ["ший"]=true, ["шая"]=true, ["шее"]=true, ["шие"]=true,
-	["ный"]=true, ["ная"]=true, ["ное"]=true, ["ные"]=true, ["тый"]=true, ["тая"]=true, ["тое"]=true, ["тые"]=true,
+	["ться"]=true, ["тись"]=true, ["чься"]=true,
+	["ого"]=true, ["его"]=true, ["ому"]=true, ["ему"]=true,
+	["ыми"]=true, ["ими"]=true, ["ами"]=true, ["ями"]=true,
+	["ать"]=true, ["ять"]=true, ["ить"]=true, ["еть"]=true, ["уть"]=true, ["оть"]=true, ["ыть"]=true,
+	["ала"]=true, ["яла"]=true, ["ила"]=true, ["ела"]=true,
+	["али"]=true, ["яли"]=true, ["или"]=true, ["ели"]=true,
+	["ешь"]=true, ["ёшь"]=true, ["ишь"]=true,
+	["ете"]=true, ["ёте"]=true, ["ите"]=true,
+	["ший"]=true, ["шая"]=true, ["шее"]=true, ["шие"]=true,
+	["ный"]=true, ["ная"]=true, ["ное"]=true, ["ные"]=true,
 }
 local function isLikelyNoun(w)
 	if #w >= 6 and NON_NOUN_2[string.sub(w, -4)] then return false end
@@ -190,8 +201,8 @@ local function typoChar(ch)
 	return KB_LIST[math.random(1, #KB_LIST)]
 end
 
--- === ОБЪЕДИНЁННЫЙ СЛОВАРЬ v7 + Ё + ПРИОРИТЕТ ВЫУЧЕННЫХ ===
-local Dict = getgenv().__GWDictV7 or { b = {}, seen = {}, bad = {}, badList = {}, learned = {}, total = 0, ok = false }
+-- === ОБЪЕДИНЁННЫЙ СЛОВАРЬ v8 + Ё + ПРИОРИТЕТ ВЫУЧЕННЫХ ===
+local Dict = getgenv().__GWDictV8 or { b = {}, seen = {}, bad = {}, badList = {}, learned = {}, total = 0, ok = false, info = "Загрузка баз..." }
 Dict.seen = Dict.seen or {}
 Dict.bad = Dict.bad or {}
 Dict.badList = Dict.badList or {}
@@ -332,7 +343,8 @@ local function loadDict()
 			addWordToMemory(line, false)
 		end
 		Dict.ok = true
-		getgenv().__GWDictV7 = Dict
+		Dict.info = string.format("Кэш загружен (%d слов из 4 баз). Принятые слова из getman_learned.txt стоят первыми.", Dict.total)
+		getgenv().__GWDictV8 = Dict
 		bumpVer()
 		showToast("База из кэша: " .. tostring(Dict.total) .. " слов")
 		return
@@ -344,25 +356,41 @@ local function loadDict()
 	end
 
 	local nounSet, allNouns = {}, {}
-	local loadedSrc, addedFromExtra = 0, 0
+	local reportParts = {}
+	local totalExtra = 0
+
 	for idx, src in ipairs(DICT_SOURCES) do
+		Dict.info = "Скачивание базы: " .. src.name .. "..."
 		local raw = get(src.url)
+		local addedHere = 0
 		if raw then
-			loadedSrc = loadedSrc + 1
+			local lineNum = 0
 			for line in string.gmatch(raw, "[^\r\n]+") do
-				local token = string.match(line, "^([^%s,;:|]+)")
+				lineNum = lineNum + 1
+				if src.maxLines and lineNum > src.maxLines then break end
+				local token
+				if src.stripSlash then
+					token = string.match(line, "^([^/%s]+)")
+				else
+					token = string.match(line, "^([^%s,;:|]+)")
+				end
 				local w = clean(token)
 				if w and not nounSet[w] and (src.pureNouns or isLikelyNoun(w)) then
 					nounSet[w] = true
 					allNouns[#allNouns + 1] = w
-					if idx > 1 then
-						addedFromExtra = addedFromExtra + 1
-					end
+					addedHere = addedHere + 1
 				end
 			end
+			if idx > 1 then
+				totalExtra = totalExtra + addedHere
+			end
+			table.insert(reportParts, src.name .. ": +" .. tostring(addedHere))
+		else
+			table.insert(reportParts, src.name .. ": ошибка")
 		end
 	end
 
+	Dict.info = "Сортировка по частотности..."
 	local freqRaw = get(FREQ_URL)
 	local ordered = {}
 	if freqRaw and #allNouns > 0 then
@@ -393,9 +421,10 @@ local function loadDict()
 	end
 
 	Dict.ok = true
-	getgenv().__GWDictV7 = Dict
+	Dict.info = table.concat(reportParts, " | ") .. "\nВыученные слова из getman_learned.txt стоят первыми."
+	getgenv().__GWDictV8 = Dict
 	bumpVer()
-	showToast(string.format("База: %d (+%d) | Баз: %d/%d", Dict.total, addedFromExtra, loadedSrc, #DICT_SOURCES))
+	showToast(string.format("База: %d (+%d новых)", Dict.total, totalExtra))
 end
 task.spawn(loadDict)
 
@@ -699,7 +728,7 @@ function notify(msg)
 	local mySeq = toastSeq
 	toast.Text = msg
 	tw(toast, 0.24, { Position = UDim2.new(0.5, 0, 1, -10) }, Enum.EasingStyle.Back)
-	task.delay(2.2, function()
+	task.delay(2.4, function()
 		if toastSeq == mySeq and toast and toast.Parent then
 			tw(toast, 0.22, { Position = UDim2.new(0.5, 0, 1, 36) }, Enum.EasingStyle.Quad)
 		end
@@ -756,9 +785,9 @@ local function makeHdrBtn(rightOff, txt, w)
 	return b
 end
 
-local kBadge = makeHdrBtn(-92, "K", 24)
-local minBtn = makeHdrBtn(-63, "–", 24)
-local clsBtn = makeHdrBtn(-34, "×", 24)
+local kBadge = makeHdrBtn(-96, "K", 24)
+local minBtn = makeHdrBtn(-66, "–", 24)
+local clsBtn = makeHdrBtn(-36, "×", 24)
 
 local sep = Instance.new("Frame", f)
 sep.Size, sep.Position = UDim2.new(1, -24, 0, 1), UDim2.fromOffset(12, 42)
@@ -1280,7 +1309,7 @@ hintLbl.Size, hintLbl.Position, hintLbl.BackgroundTransparency = UDim2.new(1, -2
 hintLbl.Font, hintLbl.TextSize, hintLbl.TextColor3 = Enum.Font.GothamMedium, 10, Color3.fromRGB(150, 150, 168)
 hintLbl.LineHeight = 1.25
 hintLbl.TextWrapped, hintLbl.TextXAlignment, hintLbl.TextYAlignment = true, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
-hintLbl.Text = "Объединены 3 базы слов с поддержкой буквы «ё». Принятые сервером слова попадают в getman_learned.txt и поднимаются в начало списка."
+hintLbl.Text = Dict.info
 
 syncPrioUI()
 syncStratUI(true)
@@ -1379,6 +1408,7 @@ task.spawn(function()
 		statValLbls.total.Text = tostring(Dict.total)
 		statValLbls.learned.Text = tostring(#Dict.learned)
 		statValLbls.bad.Text = tostring(#Dict.badList)
+		hintLbl.Text = Dict.info
 
 		if Dict.ok and lastVer ~= S.ver then
 			lastVer = S.ver
