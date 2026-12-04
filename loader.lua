@@ -1,4 +1,4 @@
--- getman words v2.2 (merged dicts v6 + yo support + learned priority + Lua 5.1 + obsidian UI)
+-- getman words v2.2 (merged dicts v7 + yo support + learned priority + Lua 5.1 + obsidian UI)
 if type(getgenv) == "function" and type(getgenv().__GWCleanup) == "function" then
 	pcall(getgenv().__GWCleanup)
 end
@@ -27,16 +27,26 @@ local function bind(sig, fn)
 end
 
 local CFG_FILE = "getman_cfg_v2.json"
-local CACHE = "getman_words_v6.txt"
+local CACHE = "getman_words_v7.txt"
 local LEARN_FILE = "getman_learned.txt"
 local BAD_FILE = "getman_bad.txt"
 local notify
+local pendingToast = nil
 
--- 1-й источник: чистые существительные (~51k)
--- 2-й источник: расширенная база 100k (фильтруется от глаголов и прилагательных)
+local function showToast(msg)
+	if notify then
+		notify(msg)
+	else
+		pendingToast = msg
+	end
+end
+
+-- 1-й и 2-й источники: чистые существительные
+-- 3-й источник: расширенная база 50k (фильтруется от глаголов и прилагательных)
 local DICT_SOURCES = {
 	{ url = "https://raw.githubusercontent.com/Harrix/Russian-Nouns/main/dist/russian_nouns.txt", pureNouns = true },
-	{ url = "https://raw.githubusercontent.com/hingston/russian/master/100000-russian-words.txt", pureNouns = false },
+	{ url = "https://raw.githubusercontent.com/Badestrand/russian-dictionary/master/nouns.csv", pureNouns = true },
+	{ url = "https://raw.githubusercontent.com/hingston/russian/master/50000-russian-words.txt", pureNouns = false },
 }
 local FREQ_URL = "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/ru/ru_50k.txt"
 
@@ -115,12 +125,14 @@ local function ruLow(raw)
 	local ok, r = pcall(function()
 		local t = {}
 		for _, c in utf8.codes(s) do
-			if c >= 0x0410 and c <= 0x042F then
-				c = c + 32
-			elseif c == 0x0401 then
-				c = 0x0451
+			if c ~= 0x0301 then
+				if c >= 0x0410 and c <= 0x042F then
+					c = c + 32
+				elseif c == 0x0401 then
+					c = 0x0451
+				end
+				t[#t + 1] = utf8.char(c)
 			end
-			t[#t + 1] = utf8.char(c)
 		end
 		return table.concat(t)
 	end)
@@ -132,12 +144,14 @@ local function ruUp(raw)
 	local ok, r = pcall(function()
 		local t = {}
 		for _, c in utf8.codes(string.upper(raw)) do
-			if c >= 0x0430 and c <= 0x044F then
-				c = c - 32
-			elseif c == 0x0451 then
-				c = 0x0401
+			if c ~= 0x0301 then
+				if c >= 0x0430 and c <= 0x044F then
+					c = c - 32
+				elseif c == 0x0451 then
+					c = 0x0401
+				end
+				t[#t + 1] = utf8.char(c)
 			end
-			t[#t + 1] = utf8.char(c)
 		end
 		return table.concat(t)
 	end)
@@ -176,8 +190,8 @@ local function typoChar(ch)
 	return KB_LIST[math.random(1, #KB_LIST)]
 end
 
--- === ОБЪЕДИНЁННЫЙ СЛОВАРЬ v6 + Ё + ПРИОРИТЕТ ВЫУЧЕННЫХ ===
-local Dict = getgenv().__GWDictV6 or { b = {}, seen = {}, bad = {}, badList = {}, learned = {}, total = 0, ok = false }
+-- === ОБЪЕДИНЁННЫЙ СЛОВАРЬ v7 + Ё + ПРИОРИТЕТ ВЫУЧЕННЫХ ===
+local Dict = getgenv().__GWDictV7 or { b = {}, seen = {}, bad = {}, badList = {}, learned = {}, total = 0, ok = false }
 Dict.seen = Dict.seen or {}
 Dict.bad = Dict.bad or {}
 Dict.badList = Dict.badList or {}
@@ -281,9 +295,7 @@ end
 local function loadDict()
 	if Dict.ok then
 		bumpVer()
-		task.defer(function()
-			if notify then notify("База готова: " .. tostring(Dict.total) .. " слов") end
-		end)
+		showToast("База готова: " .. tostring(Dict.total) .. " слов")
 		return
 	end
 
@@ -320,11 +332,9 @@ local function loadDict()
 			addWordToMemory(line, false)
 		end
 		Dict.ok = true
-		getgenv().__GWDictV6 = Dict
+		getgenv().__GWDictV7 = Dict
 		bumpVer()
-		task.defer(function()
-			if notify then notify("База из кэша: " .. tostring(Dict.total) .. " слов") end
-		end)
+		showToast("База из кэша: " .. tostring(Dict.total) .. " слов")
 		return
 	end
 
@@ -334,10 +344,11 @@ local function loadDict()
 	end
 
 	local nounSet, allNouns = {}, {}
-	local addedFromExtra = 0
+	local loadedSrc, addedFromExtra = 0, 0
 	for idx, src in ipairs(DICT_SOURCES) do
 		local raw = get(src.url)
 		if raw then
+			loadedSrc = loadedSrc + 1
 			for line in string.gmatch(raw, "[^\r\n]+") do
 				local token = string.match(line, "^([^%s,;:|]+)")
 				local w = clean(token)
@@ -382,13 +393,9 @@ local function loadDict()
 	end
 
 	Dict.ok = true
-	getgenv().__GWDictV6 = Dict
+	getgenv().__GWDictV7 = Dict
 	bumpVer()
-	task.defer(function()
-		if notify then
-			notify(string.format("База: %d (+%d новых)", Dict.total, addedFromExtra))
-		end
-	end)
+	showToast(string.format("База: %d (+%d) | Баз: %d/%d", Dict.total, addedFromExtra, loadedSrc, #DICT_SOURCES))
 end
 task.spawn(loadDict)
 
@@ -692,11 +699,17 @@ function notify(msg)
 	local mySeq = toastSeq
 	toast.Text = msg
 	tw(toast, 0.24, { Position = UDim2.new(0.5, 0, 1, -10) }, Enum.EasingStyle.Back)
-	task.delay(2.0, function()
+	task.delay(2.2, function()
 		if toastSeq == mySeq and toast and toast.Parent then
 			tw(toast, 0.22, { Position = UDim2.new(0.5, 0, 1, 36) }, Enum.EasingStyle.Quad)
 		end
 	end)
+end
+
+if pendingToast then
+	local m = pendingToast
+	pendingToast = nil
+	notify(m)
 end
 
 -- === ШАПКА ===
@@ -1267,7 +1280,7 @@ hintLbl.Size, hintLbl.Position, hintLbl.BackgroundTransparency = UDim2.new(1, -2
 hintLbl.Font, hintLbl.TextSize, hintLbl.TextColor3 = Enum.Font.GothamMedium, 10, Color3.fromRGB(150, 150, 168)
 hintLbl.LineHeight = 1.25
 hintLbl.TextWrapped, hintLbl.TextXAlignment, hintLbl.TextYAlignment = true, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
-hintLbl.Text = "Объединены 2 базы существительных с поддержкой буквы «ё». Принятые сервером слова попадают в getman_learned.txt и поднимаются в начало списка."
+hintLbl.Text = "Объединены 3 базы слов с поддержкой буквы «ё». Принятые сервером слова попадают в getman_learned.txt и поднимаются в начало списка."
 
 syncPrioUI()
 syncStratUI(true)
