@@ -1,4 +1,4 @@
--- getman words v2.2 (obsidian UI + short/random/long + click prio + merged dicts + Lua 5.1)
+-- getman words v2.2 (merged dicts v6 + yo support + learned priority + Lua 5.1 + obsidian UI)
 if type(getgenv) == "function" and type(getgenv().__GWCleanup) == "function" then
 	pcall(getgenv().__GWCleanup)
 end
@@ -27,15 +27,32 @@ local function bind(sig, fn)
 end
 
 local CFG_FILE = "getman_cfg_v2.json"
-local CACHE = "getman_words_v5.txt"
+local CACHE = "getman_words_v6.txt"
 local LEARN_FILE = "getman_learned.txt"
 local BAD_FILE = "getman_bad.txt"
+local notify
 
-local DICT_URLS = {
-	"https://raw.githubusercontent.com/Harrix/Russian-Nouns/main/dist/russian_nouns.txt",
-	"https://raw.githubusercontent.com/Badestrand/russian-dictionary/master/nouns.csv",
+-- 1-й источник: чистые существительные (~51k)
+-- 2-й источник: расширенная база 100k (фильтруется от глаголов и прилагательных)
+local DICT_SOURCES = {
+	{ url = "https://raw.githubusercontent.com/Harrix/Russian-Nouns/main/dist/russian_nouns.txt", pureNouns = true },
+	{ url = "https://raw.githubusercontent.com/hingston/russian/master/100000-russian-words.txt", pureNouns = false },
 }
 local FREQ_URL = "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/ru/ru_50k.txt"
+
+local NON_NOUN_2 = {
+	["ть"]=true, ["ти"]=true, ["ый"]=true, ["ий"]=true, ["ой"]=true,
+	["ая"]=true, ["яя"]=true, ["ое"]=true, ["ее"]=true, ["ые"]=true, ["ие"]=true,
+}
+local NON_NOUN_3 = {
+	["ться"]=true, ["ший"]=true, ["шая"]=true, ["шее"]=true, ["шие"]=true,
+	["ный"]=true, ["ная"]=true, ["ное"]=true, ["ные"]=true, ["тый"]=true, ["тая"]=true, ["тое"]=true, ["тые"]=true,
+}
+local function isLikelyNoun(w)
+	if #w >= 6 and NON_NOUN_2[string.sub(w, -4)] then return false end
+	if #w >= 8 and NON_NOUN_3[string.sub(w, -6)] then return false end
+	return true
+end
 
 local Cfg = {
 	solve = true,
@@ -159,8 +176,8 @@ local function typoChar(ch)
 	return KB_LIST[math.random(1, #KB_LIST)]
 end
 
--- === ОБЪЕДИНЁННЫЙ СЛОВАРЬ + Ё + ПРИОРИТЕТ ВЫУЧЕННЫХ ===
-local Dict = getgenv().__GWDictV5 or { b = {}, seen = {}, bad = {}, badList = {}, learned = {}, total = 0, ok = false }
+-- === ОБЪЕДИНЁННЫЙ СЛОВАРЬ v6 + Ё + ПРИОРИТЕТ ВЫУЧЕННЫХ ===
+local Dict = getgenv().__GWDictV6 or { b = {}, seen = {}, bad = {}, badList = {}, learned = {}, total = 0, ok = false }
 Dict.seen = Dict.seen or {}
 Dict.bad = Dict.bad or {}
 Dict.badList = Dict.badList or {}
@@ -262,7 +279,13 @@ local function clearBadWords()
 end
 
 local function loadDict()
-	if Dict.ok then bumpVer() return end
+	if Dict.ok then
+		bumpVer()
+		task.defer(function()
+			if notify then notify("База готова: " .. tostring(Dict.total) .. " слов") end
+		end)
+		return
+	end
 
 	local badRaw = safeRead(BAD_FILE)
 	Dict.badList = {}
@@ -292,13 +315,16 @@ local function loadDict()
 	end
 
 	local saved = safeRead(CACHE)
-	if saved and #saved > 50000 then
+	if saved and #saved > 500000 then
 		for line in string.gmatch(saved, "[^\r\n]+") do
 			addWordToMemory(line, false)
 		end
 		Dict.ok = true
-		getgenv().__GWDictV5 = Dict
+		getgenv().__GWDictV6 = Dict
 		bumpVer()
+		task.defer(function()
+			if notify then notify("База из кэша: " .. tostring(Dict.total) .. " слов") end
+		end)
 		return
 	end
 
@@ -308,15 +334,19 @@ local function loadDict()
 	end
 
 	local nounSet, allNouns = {}, {}
-	for _, url in ipairs(DICT_URLS) do
-		local raw = get(url)
+	local addedFromExtra = 0
+	for idx, src in ipairs(DICT_SOURCES) do
+		local raw = get(src.url)
 		if raw then
 			for line in string.gmatch(raw, "[^\r\n]+") do
 				local token = string.match(line, "^([^%s,;:|]+)")
 				local w = clean(token)
-				if w and not nounSet[w] then
+				if w and not nounSet[w] and (src.pureNouns or isLikelyNoun(w)) then
 					nounSet[w] = true
 					allNouns[#allNouns + 1] = w
+					if idx > 1 then
+						addedFromExtra = addedFromExtra + 1
+					end
 				end
 			end
 		end
@@ -352,8 +382,13 @@ local function loadDict()
 	end
 
 	Dict.ok = true
-	getgenv().__GWDictV5 = Dict
+	getgenv().__GWDictV6 = Dict
 	bumpVer()
+	task.defer(function()
+		if notify then
+			notify(string.format("База: %d (+%d новых)", Dict.total, addedFromExtra))
+		end
+	end)
 end
 task.spawn(loadDict)
 
@@ -652,12 +687,12 @@ toastSt.Color, toastSt.Thickness = Color3.fromRGB(255, 255, 255), 1.1
 makeObsidianGrad(toastSt, "accent", 0, false)
 
 local toastSeq = 0
-local function notify(msg)
+function notify(msg)
 	toastSeq = toastSeq + 1
 	local mySeq = toastSeq
 	toast.Text = msg
 	tw(toast, 0.24, { Position = UDim2.new(0.5, 0, 1, -10) }, Enum.EasingStyle.Back)
-	task.delay(1.8, function()
+	task.delay(2.0, function()
 		if toastSeq == mySeq and toast and toast.Parent then
 			tw(toast, 0.22, { Position = UDim2.new(0.5, 0, 1, 36) }, Enum.EasingStyle.Quad)
 		end
