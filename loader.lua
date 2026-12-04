@@ -1,4 +1,4 @@
--- getman words v2.4 (nominative nouns + jsDelivr fallback v10 + Lua 5.1 + obsidian UI)
+-- getman words v2.5 (nominative nouns + infinitive verbs v11 + jsDelivr mirrors + Lua 5.1 + obsidian UI)
 if type(getgenv) == "function" and type(getgenv().__GWCleanup) == "function" then
 	pcall(getgenv().__GWCleanup)
 end
@@ -27,7 +27,7 @@ local function bind(sig, fn)
 end
 
 local CFG_FILE = "getman_cfg_v2.json"
-local CACHE = "getman_words_v10.txt"
+local CACHE = "getman_words_v11.txt"
 local LEARN_FILE = "getman_learned.txt"
 local BAD_FILE = "getman_bad.txt"
 local notify
@@ -41,15 +41,37 @@ local function showToast(msg)
 	end
 end
 
--- Основная база существительных (И.п., ед.ч.) с резервным зеркалом CDN
+-- Зеркала для существительных (И.п., ед.ч.), глаголов (инфинитив) и частотного списка
 local NOUN_MIRRORS = {
 	"https://raw.githubusercontent.com/Harrix/Russian-Nouns/main/dist/russian_nouns.txt",
 	"https://cdn.jsdelivr.net/gh/Harrix/Russian-Nouns@main/dist/russian_nouns.txt",
+}
+local VERB_MIRRORS = {
+	"https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/ru/index.dic",
+	"https://cdn.jsdelivr.net/gh/wooorm/dictionaries@main/dictionaries/ru/index.dic",
 }
 local FREQ_MIRRORS = {
 	"https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/ru/ru_50k.txt",
 	"https://cdn.jsdelivr.net/gh/hermitdave/FrequencyWords@master/content/2018/ru/ru_50k.txt",
 }
+
+local INF_2 = { ["ть"] = true, ["ти"] = true, ["чь"] = true }
+local INF_4 = { ["ться"] = true, ["тись"] = true, ["чься"] = true }
+local EXCLUDE_INF = {
+	["пять"]=true, ["шесть"]=true, ["семь"]=true, ["восемь"]=true, ["девять"]=true, ["десять"]=true,
+	["одиннадцать"]=true, ["двенадцать"]=true, ["тринадцать"]=true, ["четырнадцать"]=true,
+	["пятнадцать"]=true, ["шестнадцать"]=true, ["семнадцать"]=true, ["восемнадцать"]=true,
+	["девятнадцать"]=true, ["двадцать"]=true, ["тридцать"]=true, ["пятьдесят"]=true,
+	["шестьдесят"]=true, ["семьдесят"]=true, ["восемьдесят"]=true,
+	["чуть"]=true, ["опять"]=true, ["почти"]=true, ["вспять"]=true,
+}
+
+local function getInfinitiveType(w)
+	if EXCLUDE_INF[w] then return 0 end
+	if #w >= 8 and INF_2[string.sub(w, -4)] then return 1 end -- обычный инфинитив (-ть, -ти, -чь)
+	if #w >= 10 and INF_4[string.sub(w, -8)] then return 2 end -- возвратный инфинитив (-ться, -тись, -чься)
+	return 0
+end
 
 local Cfg = {
 	solve = true,
@@ -177,8 +199,8 @@ local function typoChar(ch)
 	return KB_LIST[math.random(1, #KB_LIST)]
 end
 
--- === СЛОВАРЬ v10 (ТОЛЬКО СУЩ. И.П. + Ё + ПРИОРИТЕТ ВЫУЧЕННЫХ) ===
-local Dict = getgenv().__GWDictV10 or { b = {}, seen = {}, bad = {}, badList = {}, learned = {}, total = 0, ok = false, info = "Загрузка базы..." }
+-- === СЛОВАРЬ v11 (СУЩ. В И.П. + ГЛАГОЛЫ В ИНФИНИТИВЕ + Ё + ПРИОРИТЕТ ВЫУЧЕННЫХ) ===
+local Dict = getgenv().__GWDictV11 or { b = {}, seen = {}, bad = {}, badList = {}, learned = {}, total = 0, ok = false, info = "Загрузка баз..." }
 Dict.seen = Dict.seen or {}
 Dict.bad = Dict.bad or {}
 Dict.badList = Dict.badList or {}
@@ -280,7 +302,7 @@ local function clearBadWords()
 end
 
 local function loadDict()
-	if Dict.ok and Dict.total >= 45000 then
+	if Dict.ok and Dict.total >= 65000 then
 		bumpVer()
 		showToast("База готова: " .. tostring(Dict.total) .. " слов")
 		return
@@ -314,16 +336,16 @@ local function loadDict()
 	end
 
 	local saved = safeRead(CACHE)
-	if saved and #saved > 500000 then
+	if saved and #saved > 700000 then
 		for line in string.gmatch(saved, "[^\r\n]+") do
 			addWordToMemory(line, false)
 		end
-		if Dict.total >= 45000 then
+		if Dict.total >= 65000 then
 			Dict.ok = true
-			Dict.info = string.format("База существительных в И.п. загружена (%d слов). Выученные слова из getman_learned.txt стоят первыми.", Dict.total)
-			getgenv().__GWDictV10 = Dict
+			Dict.info = string.format("Кэш загружен (%d слов: сущ. И.п. + глаг. инф.). Выученные слова стоят первыми.", Dict.total)
+			getgenv().__GWDictV11 = Dict
 			bumpVer()
-			showToast("База: " .. tostring(Dict.total) .. " сущ.")
+			showToast("База: " .. tostring(Dict.total) .. " слов")
 			return
 		end
 	end
@@ -338,36 +360,63 @@ local function loadDict()
 		return nil
 	end
 
-	Dict.info = "Скачивание базы существительных..."
+	local wordType = {} -- 1 = сущ., 2 = глаг. (-ть/-ти/-чь), 3 = глаг. (-ться)
+	local allWords = {}
+	local nounCount, verbCount = 0, 0
+
+	Dict.info = "Скачивание существительных (И.п.)..."
 	local nounsRaw = getAny(NOUN_MIRRORS)
-	if not nounsRaw then
-		Dict.info = "Ошибка загрузки словаря. Нажми перезапуск скрипта."
-		showToast("Ошибка сети при загрузке базы")
-		return
+	if nounsRaw then
+		for line in string.gmatch(nounsRaw, "[^\r\n]+") do
+			local w = clean(line)
+			if w and not wordType[w] then
+				wordType[w] = 1
+				allWords[#allWords + 1] = w
+				nounCount = nounCount + 1
+			end
+		end
 	end
 
-	local nounSet, allNouns = {}, {}
-	for line in string.gmatch(nounsRaw, "[^\r\n]+") do
-		local w = clean(line)
-		if w and not nounSet[w] then
-			nounSet[w] = true
-			allNouns[#allNouns + 1] = w
+	Dict.info = "Скачивание глаголов (инфинитив)..."
+	local verbsRaw = getAny(VERB_MIRRORS)
+	if verbsRaw then
+		for line in string.gmatch(verbsRaw, "[^\r\n]+") do
+			local token = string.match(line, "^([^/%s]+)")
+			if token and not string.match(token, "^[А-ЯЁ]") then
+				local w = clean(token)
+				if w and not wordType[w] then
+					local infType = getInfinitiveType(w)
+					if infType > 0 then
+						wordType[w] = (infType == 1) and 2 or 3
+						allWords[#allWords + 1] = w
+						verbCount = verbCount + 1
+					end
+				end
+			end
 		end
+	end
+
+	if #allWords == 0 then
+		Dict.info = "Ошибка загрузки баз. Перезапусти скрипт."
+		showToast("Ошибка сети при загрузке баз")
+		return
 	end
 
 	Dict.info = "Сортировка по частотности..."
 	local freqRaw = getAny(FREQ_MIRRORS)
 	local ordered = {}
-	if freqRaw and #allNouns > 0 then
+	if freqRaw then
 		for line in string.gmatch(freqRaw, "[^\r\n]+") do
 			local w = clean(string.match(line, "^(%S+)") or line)
-			if w and nounSet[w] and addWordToMemory(w, false) then
+			if w and wordType[w] and addWordToMemory(w, false) then
 				ordered[#ordered + 1] = w
 			end
 		end
 	end
 
-	table.sort(allNouns, function(a, b)
+	table.sort(allWords, function(a, b)
+		local ta, tb = wordType[a] or 3, wordType[b] or 3
+		if ta ~= tb then return ta < tb end
 		local lastA, lastB = string.sub(a, -2), string.sub(b, -2)
 		local scoreA = (HARD_END[lastA] and 0 or 40) + (#a >= 5 and #a <= 11 and 0 or 25)
 		local scoreB = (HARD_END[lastB] and 0 or 40) + (#b >= 5 and #b <= 11 and 0 or 25)
@@ -375,21 +424,21 @@ local function loadDict()
 		return #a < #b
 	end)
 
-	for _, w in ipairs(allNouns) do
+	for _, w in ipairs(allWords) do
 		if addWordToMemory(w, false) then
 			ordered[#ordered + 1] = w
 		end
 	end
 
-	if type(writefile) == "function" and #ordered >= 45000 then
+	if type(writefile) == "function" and Dict.total >= 65000 then
 		pcall(writefile, CACHE, table.concat(ordered, "\n"))
 	end
 
 	Dict.ok = true
-	Dict.info = string.format("Загружено %d существительных в И.п. (с поддержкой «ё»). Принятые слова стоят первыми.", Dict.total)
-	getgenv().__GWDictV10 = Dict
+	Dict.info = string.format("Сущ. (И.п.): %d | Глаг. (инф.): %d\nВыученные слова из getman_learned.txt стоят первыми.", nounCount, verbCount)
+	getgenv().__GWDictV11 = Dict
 	bumpVer()
-	showToast("База готова: " .. tostring(Dict.total) .. " сущ.")
+	showToast(string.format("База: %d (+%d глаг.)", Dict.total, verbCount))
 end
 task.spawn(loadDict)
 
@@ -733,7 +782,7 @@ local vBadge = Instance.new("TextLabel", hdr)
 vBadge.Size, vBadge.Position = UDim2.fromOffset(32, 17), UDim2.fromOffset(136, 13)
 vBadge.BackgroundColor3, vBadge.BorderSizePixel = Color3.fromRGB(255, 255, 255), 0
 vBadge.Font, vBadge.TextSize, vBadge.TextColor3 = Enum.Font.GothamBold, 10, OBSIDIAN.text
-vBadge.Text = "v2.4"
+vBadge.Text = "v2.5"
 Instance.new("UICorner", vBadge).CornerRadius = UDim.new(0, 5)
 makeObsidianGrad(vBadge, "accent", 0, false)
 
