@@ -1,4 +1,7 @@
--- getman words (smooth obsidian UI + quote + Discord + min/max len + click prio + self-learning)
+-- getman words v2 (obsidian pro UI + tabs + themes + live hints + strategy + config + dict manager)
+if type(getgenv) == "function" and type(getgenv().__GWCleanup) == "function" then
+	pcall(getgenv().__GWCleanup)
+end
 getgenv().__GWGen = (getgenv().__GWGen or 0) + 1
 local GEN = getgenv().__GWGen
 local function alive() return getgenv().__GWGen == GEN end
@@ -8,6 +11,7 @@ local RS = game:GetService("ReplicatedStorage")
 local Run = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local TS = game:GetService("TweenService")
+local Http = game:GetService("HttpService")
 local LP = P.LocalPlayer
 
 local WG = RS:WaitForChild("WordGame", 30)
@@ -15,7 +19,41 @@ local Action = WG and WG:WaitForChild("Action", 15)
 local State = WG and WG:WaitForChild("State", 15)
 if not (Action and State) then return end
 
-local Cfg = { solve = true, mode = "legit", choose = true, safe = true, show = true, tries = 100, minL = 3, maxL = 12, prio = "" }
+local conns = {}
+local function bind(sig, fn)
+	local c = sig:Connect(fn)
+	table.insert(conns, c)
+	return c
+end
+
+local CFG_FILE = "getman_cfg.json"
+local CACHE = "getman_words_v4.txt"
+local LEARN_FILE = "getman_learned.txt"
+local BAD_FILE = "getman_bad.txt"
+
+local Cfg = {
+	solve = true,
+	mode = "legit",
+	strategy = "freq", -- freq | random | short | long
+	choose = true,
+	safe = true,
+	show = true,
+	tries = 100,
+	minL = 3,
+	maxL = 12,
+	prio = "",
+	theme = "obsidian",
+}
+
+local THEMES = {
+	obsidian = { name = "Обсидиан", accent = Color3.fromRGB(220, 222, 235), dark = Color3.fromRGB(54, 54, 66), text = Color3.fromRGB(16, 16, 20) },
+	indigo   = { name = "Индиго",   accent = Color3.fromRGB(118, 128, 255), dark = Color3.fromRGB(46, 50, 92), text = Color3.fromRGB(248, 248, 255) },
+	emerald  = { name = "Изумруд",  accent = Color3.fromRGB(64, 214, 148),  dark = Color3.fromRGB(28, 72, 54), text = Color3.fromRGB(12, 24, 18) },
+	crimson  = { name = "Рубин",    accent = Color3.fromRGB(238, 84, 108),  dark = Color3.fromRGB(82, 32, 42), text = Color3.fromRGB(255, 246, 248) },
+	amber    = { name = "Янтарь",   accent = Color3.fromRGB(245, 178, 72),  dark = Color3.fromRGB(82, 60, 26), text = Color3.fromRGB(24, 18, 10) },
+}
+local THEME_ORDER = { "obsidian", "indigo", "emerald", "crimson", "amber" }
+
 local MODES = {
 	legit      = { T = {0.85, 1.70}, C = {0.15, 0.30}, TYPO = 0.20, PAUSE = 0.25, END = {0.25, 0.50}, FAST = false },
 	superlegit = { T = {1.35, 2.60}, C = {0.22, 0.42}, TYPO = 0.28, PAUSE = 0.40, END = {0.35, 0.70}, FAST = false },
@@ -23,9 +61,37 @@ local MODES = {
 }
 local BAD_END = { ["й"]=true, ["ь"]=true, ["ъ"]=true, ["ы"]=true }
 local PRIO_LIST = { "", "а","б","в","г","д","е","ж","з","и","й","к","л","м","н","о","п","р","с","т","у","ф","х","ц","ч","ш","щ","э","ю","я" }
-local CACHE = "getman_words_v4.txt"
-local LEARN_FILE = "getman_learned.txt"
-local BAD_FILE = "getman_bad.txt"
+
+local function safeRead(path)
+	if type(readfile) ~= "function" then return nil end
+	local ok, data = pcall(readfile, path)
+	return (ok and type(data) == "string") and data or nil
+end
+
+local function saveConfig()
+	if type(writefile) ~= "function" then return end
+	pcall(function()
+		writefile(CFG_FILE, Http:JSONEncode(Cfg))
+	end)
+end
+
+local function loadConfig()
+	local raw = safeRead(CFG_FILE)
+	if not raw then return end
+	local ok, data = pcall(function() return Http:JSONDecode(raw) end)
+	if ok and type(data) == "table" then
+		for k, v in pairs(data) do
+			if Cfg[k] ~= nil and type(v) == type(Cfg[k]) then
+				Cfg[k] = v
+			end
+		end
+		if not MODES[Cfg.mode] then Cfg.mode = "legit" end
+		if not THEMES[Cfg.theme] then Cfg.theme = "obsidian" end
+		Cfg.minL = math.clamp(Cfg.minL, 3, 28)
+		Cfg.maxL = math.clamp(Cfg.maxL, Cfg.minL, 28)
+	end
+end
+loadConfig()
 
 local function rnd(a, b) return a + (b - a) * math.random() end
 local function uLen(s) local ok, c = pcall(utf8.len, s) return ok and c or 0 end
@@ -86,16 +152,19 @@ local function typoChar(ch)
 end
 
 -- === СЛОВАРЬ + САМООБУЧЕНИЕ ===
-local Dict = getgenv().__GWDictV4 or { b = {}, seen = {}, bad = {}, learned = {}, total = 0, ok = false }
+local Dict = getgenv().__GWDictV4 or { b = {}, seen = {}, bad = {}, badList = {}, learned = {}, total = 0, ok = false }
 Dict.seen = Dict.seen or {}
 Dict.bad = Dict.bad or {}
+Dict.badList = Dict.badList or {}
 Dict.learned = Dict.learned or {}
 
-local function safeRead(path)
-	if type(readfile) ~= "function" then return nil end
-	local ok, data = pcall(readfile, path)
-	return (ok and type(data) == "string") and data or nil
-end
+local S = {
+	used = {}, bad = {}, req = 0, tr = 0,
+	tKey = nil, cKey = nil, pend = nil, plan = nil,
+	last = "-", won = 0, typing = false, typingWord = "",
+	ver = 0
+}
+local function bumpVer() S.ver += 1 end
 
 local function appendLine(path, line, listTbl)
 	if type(appendfile) == "function" then
@@ -118,26 +187,56 @@ local function addWordToMemory(w)
 	return false
 end
 
-local function learnWord(raw)
+local function learnWord(raw, forceUnban)
 	local w = clean(raw)
-	if w and Dict.ok and addWordToMemory(w) then
+	if not w then return false, "Некорректное слово" end
+	if forceUnban and Dict.bad[w] then
+		Dict.bad[w] = nil
+		S.bad[w] = nil
+		local newBad = {}
+		for _, bw in ipairs(Dict.badList) do
+			if bw ~= w then table.insert(newBad, bw) end
+		end
+		Dict.badList = newBad
+		if type(writefile) == "function" then
+			pcall(writefile, BAD_FILE, #newBad > 0 and (table.concat(newBad, "\n") .. "\n") or "")
+		end
+	end
+	if Dict.ok and addWordToMemory(w) then
 		table.insert(Dict.learned, w)
 		appendLine(LEARN_FILE, w, Dict.learned)
+		bumpVer()
+		return true, w
 	end
+	return false, "Уже есть в базе"
 end
 
 local function banWord(raw)
 	local w = clean(raw)
-	if w and not Dict.bad[w] then
+	if not w then return false, "Некорректное слово" end
+	if not Dict.bad[w] then
 		Dict.bad[w] = true
-		Dict.badList = Dict.badList or {}
+		S.bad[w] = true
 		table.insert(Dict.badList, w)
 		appendLine(BAD_FILE, w, Dict.badList)
+		bumpVer()
+		return true, w
 	end
+	return false, "Уже в чёрном списке"
+end
+
+local function clearBadWords()
+	Dict.bad = {}
+	Dict.badList = {}
+	S.bad = {}
+	if type(writefile) == "function" then
+		pcall(writefile, BAD_FILE, "")
+	end
+	bumpVer()
 end
 
 local function loadDict()
-	if Dict.ok then return end
+	if Dict.ok then bumpVer() return end
 
 	local badRaw = safeRead(BAD_FILE)
 	Dict.badList = {}
@@ -166,6 +265,7 @@ local function loadDict()
 		for line in string.gmatch(saved, "[^\r\n]+") do addWordToMemory(clean(line)) end
 		Dict.ok = true
 		getgenv().__GWDictV4 = Dict
+		bumpVer()
 		return
 	end
 
@@ -209,25 +309,29 @@ local function loadDict()
 	end
 	Dict.ok = true
 	getgenv().__GWDictV4 = Dict
+	bumpVer()
 end
 task.spawn(loadDict)
 
--- === ЛОГИКА ИГРЫ (БЕЗ ИЗМЕНЕНИЙ + АВТО-ОБУЧЕНИЕ) ===
+-- === ЛОГИКА ИГРЫ ===
 local G = { phase = "lobby", let = "", you = nil, turn = nil, tid = nil, rnd = 0, gen = 0, at = 0, ch = nil, chr = nil, tSeq = 0 }
-local S = { used = {}, bad = {}, req = 0, tr = 0, tKey = nil, cKey = nil, pend = nil, plan = nil, last = "-", won = 0 }
 
 local function mark(w)
 	local c = clean(w)
 	if c then
-		S.used[c] = true
+		if not S.used[c] then
+			S.used[c] = true
+			bumpVer()
+		end
 		learnWord(c)
 	end
 end
 
-State.OnClientEvent:Connect(function(p)
+bind(State.OnClientEvent, function(p)
 	if not alive() or type(p) ~= "table" then return end
 	if p.kind == "match" then
 		local wasMyTurn = (G.phase == "playing" and G.turn ~= nil and G.turn == G.you)
+		local oldLet = G.let
 		G.at, G.phase = os.clock(), tostring(p.phase or "lobby")
 		G.let = ruLow(tostring(p.letter or p.prefix or p.letters or ""))
 		G.you, G.turn, G.tid = p.you, p.turn, p.tableId
@@ -236,12 +340,20 @@ State.OnClientEvent:Connect(function(p)
 		local isMyTurn = (G.phase == "playing" and G.turn ~= nil and G.turn == G.you)
 		if isMyTurn and not wasMyTurn then G.tSeq += 1 end
 		local mk = tostring(G.tid)..":"..tostring(G.gen)
-		if G.mk ~= mk then G.mk, S.used, S.tKey, S.cKey, S.pend, S.plan, G.tSeq = mk, {}, nil, nil, nil, nil, 0 end
+		if G.mk ~= mk then
+			G.mk, S.used, S.tKey, S.cKey, S.pend, S.plan, S.typing, G.tSeq = mk, {}, nil, nil, nil, nil, false, 0
+			bumpVer()
+		elseif oldLet ~= G.let then
+			bumpVer()
+		end
 		for _, w in ipairs(p.history or {}) do mark(w) end
 		if p.lastWord then mark(p.lastWord) end
 	elseif p.kind == "accepted" then
 		local w = clean(tostring(p.word or ""))
-		if w then mark(w) if S.pend and S.pend.w == w then S.won += 1 S.pend = nil end end
+		if w then
+			mark(w)
+			if S.pend and S.pend.w == w then S.won += 1 S.pend = nil end
+		end
 	elseif p.kind == "invalid" or p.kind == "wordRejected" then
 		if S.pend then
 			if p.reason == "used" then
@@ -253,7 +365,7 @@ State.OnClientEvent:Connect(function(p)
 			S.pend = nil
 		end
 	elseif p.kind == "result" then
-		G.phase, G.turn, S.pend, S.plan = "finished", nil, nil, nil
+		G.phase, G.turn, S.pend, S.plan, S.typing = "finished", nil, nil, nil, false
 	end
 end)
 
@@ -266,12 +378,15 @@ local function typeText(txt)
 	pcall(function() Action:FireServer("typing", txt, { tableId = G.tid, round = G.rnd, generation = G.gen }) end)
 end
 
-local function pick(pref)
+local function pickCandidates(pref, count)
 	local p = ruLow(pref)
 	local b = Dict.b[string.sub(p, 1, 2)]
-	if p == "" or not b then return nil end
-	local L, pr = #p, Cfg.prio
-	local fbPrio, fb1, fb2, fb3 = nil, nil, nil, nil
+	if p == "" or not b then return {} end
+
+	local L, pr, strat = #p, Cfg.prio, Cfg.strategy
+	local tiers = { {}, {}, {}, {}, {}, {} }
+	local cap = (strat == "freq") and math.max(count * 3, 12) or 120
+
 	for _, w in ipairs(b) do
 		if #w > L and string.sub(w, 1, L) == p and not S.used[w] and not S.bad[w] and not Dict.bad[w] then
 			local len = uLen(w)
@@ -280,18 +395,57 @@ local function pick(pref)
 			local badEnd = Cfg.safe and BAD_END[lastCh] and (pr ~= lastCh)
 			local okPrio = (pr == "" or lastCh == pr)
 
-			if okPrio and okLen and not badEnd then return w end
-			if pr ~= "" and lastCh == pr and not badEnd then fbPrio = fbPrio or w
-			elseif okLen and not badEnd then fb1 = fb1 or w
-			elseif okLen then fb2 = fb2 or w
-			elseif not badEnd then fb3 = fb3 or w
-			else fb3 = fb3 or w end
+			local tIdx
+			if okPrio and okLen and not badEnd then tIdx = 1
+			elseif pr ~= "" and lastCh == pr and not badEnd then tIdx = 2
+			elseif okLen and not badEnd then tIdx = 3
+			elseif okLen then tIdx = 4
+			elseif not badEnd then tIdx = 5
+			else tIdx = 6 end
+
+			local bucket = tiers[tIdx]
+			if #bucket < cap then
+				bucket[#bucket + 1] = w
+				if strat == "freq" and tIdx == 1 and #bucket >= count then break end
+			end
 		end
 	end
-	return fbPrio or fb1 or fb2 or fb3
+
+	local out = {}
+	for tIdx = 1, 6 do
+		local bucket = tiers[tIdx]
+		if #bucket > 0 then
+			if strat == "short" then
+				table.sort(bucket, function(a, b2) return #a < #b2 end)
+			elseif strat == "long" then
+				table.sort(bucket, function(a, b2) return #a > #b2 end)
+			elseif strat == "random" then
+				for i = #bucket, 2, -1 do
+					local j = math.random(1, i)
+					bucket[i], bucket[j] = bucket[j], bucket[i]
+				end
+			end
+			for _, w in ipairs(bucket) do
+				out[#out + 1] = w
+				if #out >= count then return out end
+			end
+		end
+	end
+	return out
+end
+
+local function pick(pref)
+	local list = pickCandidates(pref, 1)
+	return list[1]
 end
 
 local function submit(w)
+	if not w then return end
+	S.plan = nil
+	S.typing = false
+	S.typingWord = ""
+	S.used[w] = true
+	bumpVer()
 	local l = ruLow(G.let)
 	local r = rest(w, l)
 	S.req += 1
@@ -305,8 +459,7 @@ local function doTurn(key)
 	local function stop() return not alive() or S.plan ~= key or G.phase ~= "playing" or G.turn ~= G.you end
 	local l = G.let
 	local w = pick(l)
-	if not w then S.tr = Cfg.tries S.plan = nil return end
-	S.used[w] = true
+	if not w then S.tr = Cfg.tries S.plan = nil S.typing = false return end
 
 	local M = MODES[Cfg.mode] or MODES.legit
 	local retry = S.tr > 0
@@ -315,8 +468,15 @@ local function doTurn(key)
 	else
 		task.wait(rnd(M.T[1], M.T[2]))
 	end
-	if stop() then S.plan = nil return end
+	if stop() then S.plan = nil S.typing = false return end
 
+	if S.used[w] or S.bad[w] or Dict.bad[w] then
+		w = pick(l)
+		if not w then S.plan = nil S.typing = false return end
+	end
+
+	S.typing = true
+	S.typingWord = w
 	local suf = rest(w, l)
 	if not M.FAST then
 		local n = uLen(suf)
@@ -324,7 +484,7 @@ local function doTurn(key)
 		local pauseIdx = (not retry and n >= 4 and math.random() < M.PAUSE) and math.random(2, n - 1) or nil
 
 		for i = 1, n do
-			if stop() then S.plan = nil return end
+			if stop() then S.plan = nil S.typing = false return end
 			local o1 = utf8.offset(suf, i)
 			local o2 = utf8.offset(suf, i + 1)
 			local pref = string.sub(suf, 1, (o1 and o1 - 1) or 0)
@@ -333,10 +493,10 @@ local function doTurn(key)
 			if typoIdx == i then
 				typeText(pref .. typoChar(curCh))
 				task.wait(rnd(0.18, 0.36))
-				if stop() then S.plan = nil return end
+				if stop() then S.plan = nil S.typing = false return end
 				typeText(pref)
 				task.wait(rnd(0.12, 0.25))
-				if stop() then S.plan = nil return end
+				if stop() then S.plan = nil S.typing = false return end
 			end
 
 			typeText(string.sub(suf, 1, (o2 and o2 - 1) or #suf))
@@ -353,11 +513,15 @@ local function doTurn(key)
 		end
 	end
 
-	if not stop() then submit(w) end
-	S.plan = nil
+	if not stop() then
+		submit(w)
+	else
+		S.typing = false
+		S.typingWord = ""
+	end
 end
 
-Run.Heartbeat:Connect(function()
+bind(Run.Heartbeat, function()
 	if not (alive() and Cfg.solve and Dict.ok) or (os.clock() - G.at) > 25 then return end
 	if G.phase == "choosing" and G.chr == G.you and G.ch and Cfg.choose then
 		local k = tostring(G.tid)..":"..tostring(G.rnd)
@@ -369,7 +533,9 @@ Run.Heartbeat:Connect(function()
 					if ruLow(tostring(chLet)) == Cfg.prio then c = Cfg.prio break end
 				end
 			end
-			task.delay(rnd(0.7, 1.4), function() if alive() and G.phase == "choosing" then Action:FireServer("choose", c) end end)
+			task.delay(rnd(0.7, 1.4), function()
+				if alive() and G.phase == "choosing" then Action:FireServer("choose", c) end
+			end)
 		end
 		return
 	end
@@ -380,59 +546,161 @@ Run.Heartbeat:Connect(function()
 	if not S.plan and S.tr < Cfg.tries then S.plan = k task.spawn(doTurn, k) end
 end)
 
--- === ПЛАВНЫЙ ЧЕРНО-СЕРЫЙ ИНТЕРФЕЙС (БЕЗ ИЗМЕНЕНИЙ) ===
+-- === OBSIDIAN PRO ИНТЕРФЕЙС ===
 local function tw(obj, t, props, style)
 	TS:Create(obj, TweenInfo.new(t, style or Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props):Play()
 end
 
+local themeRefs = {}
+local function regTheme(obj, prop, role)
+	table.insert(themeRefs, { obj = obj, prop = prop, role = role })
+end
+
+local function curTheme()
+	return THEMES[Cfg.theme] or THEMES.obsidian
+end
+
+local themeCallbacks = {}
+local function applyTheme(fast)
+	local th = curTheme()
+	local d = fast and 0.01 or 0.25
+	for _, r in ipairs(themeRefs) do
+		if r.obj and r.obj.Parent then
+			local col = th[r.role] or th.accent
+			if r.prop == "Color" and r.obj:IsA("UIGradient") then
+				r.obj.Color = ColorSequence.new({
+					ColorSequenceKeypoint.new(0, th.dark),
+					ColorSequenceKeypoint.new(0.5, th.accent),
+					ColorSequenceKeypoint.new(1, th.dark),
+				})
+			else
+				tw(r.obj, d, { [r.prop] = col })
+			end
+		end
+	end
+	for _, cb in ipairs(themeCallbacks) do pcall(cb, th, d) end
+end
+
 local pGui = (type(gethui) == "function" and gethui()) or LP:WaitForChild("PlayerGui")
-for _, n in ipairs({"MyWordBotUI", "GetmanWordsUI"}) do if pGui:FindFirstChild(n) then pGui[n]:Destroy() end end
+for _, n in ipairs({"MyWordBotUI", "GetmanWordsUI"}) do
+	if pGui:FindFirstChild(n) then pGui[n]:Destroy() end
+end
 
 local gui = Instance.new("ScreenGui", pGui)
-gui.Name, gui.ResetOnSpawn = "GetmanWordsUI", false
+gui.Name, gui.ResetOnSpawn, gui.ZIndexBehavior = "GetmanWordsUI", false, Enum.ZIndexBehavior.Sibling
 
+local function cleanup()
+	S.plan = nil
+	S.typing = false
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	table.clear(conns)
+	if gui and gui.Parent then gui:Destroy() end
+end
+if type(getgenv) == "function" then getgenv().__GWCleanup = cleanup end
+
+local FULL_H, MINI_H = 492, 42
 local f = Instance.new("Frame", gui)
 f.AnchorPoint = Vector2.new(0, 0)
-f.Size, f.Position = UDim2.fromOffset(296, 442), UDim2.new(0.02, 0, 0.24, 0)
-f.BackgroundColor3, f.BorderSizePixel = Color3.fromRGB(16, 16, 19), 0
-Instance.new("UICorner", f).CornerRadius = UDim.new(0, 12)
+f.Size, f.Position = UDim2.fromOffset(316, FULL_H), UDim2.new(0.02, 0, 0.20, 0)
+f.BackgroundColor3, f.BorderSizePixel, f.ClipsDescendants = Color3.fromRGB(14, 14, 18), 0, true
+Instance.new("UICorner", f).CornerRadius = UDim.new(0, 14)
 
 local fGrad = Instance.new("UIGradient", f)
-fGrad.Color = ColorSequence.new(Color3.fromRGB(24, 24, 28), Color3.fromRGB(12, 12, 14))
-fGrad.Rotation = 45
+fGrad.Color = ColorSequence.new(Color3.fromRGB(22, 22, 28), Color3.fromRGB(11, 11, 14))
+fGrad.Rotation = 135
 
 local fs = Instance.new("UIStroke", f)
-fs.Color, fs.Thickness = Color3.fromRGB(48, 48, 54), 1
+fs.Color, fs.Thickness = Color3.fromRGB(48, 48, 58), 1
+
+-- Верхняя неоновая полоска-акцент
+local topLine = Instance.new("Frame", f)
+topLine.Size, topLine.Position, topLine.BorderSizePixel = UDim2.new(1, 0, 0, 2), UDim2.fromOffset(0, 0), 0
+topLine.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+local topGrad = Instance.new("UIGradient", topLine)
+regTheme(topGrad, "Color", "accent")
 
 local uScale = Instance.new("UIScale", f)
-uScale.Scale = 0.85
-tw(uScale, 0.35, {Scale = 1}, Enum.EasingStyle.Back)
+uScale.Scale = 0.88
+tw(uScale, 0.35, { Scale = 1 }, Enum.EasingStyle.Back)
 
--- Шапка
+-- Тост-уведомления внизу окна
+local toast = Instance.new("TextLabel", f)
+toast.AnchorPoint = Vector2.new(0.5, 1)
+toast.Position = UDim2.new(0.5, 0, 1, 36)
+toast.Size = UDim2.new(0.84, 0, 0, 28)
+toast.BackgroundColor3, toast.BorderSizePixel = Color3.fromRGB(26, 26, 34), 0
+toast.Font, toast.TextSize, toast.TextColor3 = Enum.Font.GothamBold, 11, Color3.fromRGB(245, 245, 252)
+toast.Text, toast.ZIndex = "", 60
+Instance.new("UICorner", toast).CornerRadius = UDim.new(0, 8)
+local toastSt = Instance.new("UIStroke", toast)
+toastSt.Thickness = 1
+regTheme(toastSt, "Color", "accent")
+
+local toastSeq = 0
+local function notify(msg)
+	toastSeq += 1
+	local mySeq = toastSeq
+	toast.Text = msg
+	tw(toast, 0.25, { Position = UDim2.new(0.5, 0, 1, -10) }, Enum.EasingStyle.Back)
+	task.delay(1.8, function()
+		if toastSeq == mySeq and toast and toast.Parent then
+			tw(toast, 0.22, { Position = UDim2.new(0.5, 0, 1, 36) }, Enum.EasingStyle.Quad)
+		end
+	end)
+end
+
+-- === ШАПКА ===
 local hdr = Instance.new("Frame", f)
-hdr.Size, hdr.BackgroundTransparency = UDim2.new(1, 0, 0, 38), 1
+hdr.Size, hdr.Position, hdr.BackgroundTransparency = UDim2.new(1, 0, 0, 42), UDim2.fromOffset(0, 0), 1
+
+local dotGlow = Instance.new("Frame", hdr)
+dotGlow.AnchorPoint = Vector2.new(0.5, 0.5)
+dotGlow.Size, dotGlow.Position = UDim2.fromOffset(15, 15), UDim2.fromOffset(19, 21)
+dotGlow.BackgroundTransparency, dotGlow.BorderSizePixel = 0.72, 0
+Instance.new("UICorner", dotGlow).CornerRadius = UDim.new(1, 0)
+regTheme(dotGlow, "BackgroundColor3", "accent")
 
 local dot = Instance.new("Frame", hdr)
-dot.Size, dot.Position = UDim2.fromOffset(7, 7), UDim2.fromOffset(14, 15)
-dot.BackgroundColor3, dot.BorderSizePixel = Color3.fromRGB(220, 220, 230), 0
+dot.AnchorPoint = Vector2.new(0.5, 0.5)
+dot.Size, dot.Position = UDim2.fromOffset(7, 7), UDim2.fromOffset(19, 21)
+dot.BorderSizePixel = 0
 Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+regTheme(dot, "BackgroundColor3", "accent")
 
 local ttl = Instance.new("TextLabel", hdr)
-ttl.Size, ttl.Position, ttl.BackgroundTransparency = UDim2.new(1, -80, 1, 0), UDim2.fromOffset(28, 0), 1
-ttl.Font, ttl.TextSize, ttl.TextColor3 = Enum.Font.GothamBold, 14, Color3.fromRGB(245, 245, 250)
+ttl.Size, ttl.Position, ttl.BackgroundTransparency = UDim2.fromOffset(115, 42), UDim2.fromOffset(33, 0), 1
+ttl.Font, ttl.TextSize, ttl.TextColor3 = Enum.Font.GothamBold, 14, Color3.fromRGB(246, 246, 252)
 ttl.TextXAlignment, ttl.Text = Enum.TextXAlignment.Left, "getman words"
 
-local kBadge = Instance.new("TextLabel", hdr)
-kBadge.Size, kBadge.Position = UDim2.fromOffset(28, 20), UDim2.new(1, -40, 0, 9)
-kBadge.BackgroundColor3, kBadge.BorderSizePixel = Color3.fromRGB(26, 26, 30), 0
-kBadge.Font, kBadge.TextSize, kBadge.TextColor3 = Enum.Font.GothamBold, 11, Color3.fromRGB(165, 165, 175)
-kBadge.Text = "K"
-Instance.new("UICorner", kBadge).CornerRadius = UDim.new(0, 5)
-Instance.new("UIStroke", kBadge).Color = Color3.fromRGB(44, 44, 50)
+local vBadge = Instance.new("TextLabel", hdr)
+vBadge.Size, vBadge.Position = UDim2.fromOffset(28, 17), UDim2.fromOffset(136, 13)
+vBadge.BorderSizePixel = 0
+vBadge.Font, vBadge.TextSize = Enum.Font.GothamBold, 10
+vBadge.Text = "v2"
+Instance.new("UICorner", vBadge).CornerRadius = UDim.new(0, 5)
+regTheme(vBadge, "BackgroundColor3", "dark")
+regTheme(vBadge, "TextColor3", "accent")
+
+local function makeHdrBtn(rightOff, txt, w)
+	local b = Instance.new("TextButton", hdr)
+	b.Size, b.Position = UDim2.fromOffset(w or 24, 22), UDim2.new(1, rightOff, 0, 10)
+	b.BackgroundColor3, b.BorderSizePixel, b.AutoButtonColor = Color3.fromRGB(24, 24, 30), 0, false
+	b.Font, b.TextSize, b.TextColor3 = Enum.Font.GothamBold, 12, Color3.fromRGB(175, 175, 190)
+	b.Text = txt
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	Instance.new("UIStroke", b).Color = Color3.fromRGB(44, 44, 54)
+	b.MouseEnter:Connect(function() tw(b, 0.14, { BackgroundColor3 = Color3.fromRGB(36, 36, 46), TextColor3 = Color3.fromRGB(245, 245, 255) }) end)
+	b.MouseLeave:Connect(function() tw(b, 0.14, { BackgroundColor3 = Color3.fromRGB(24, 24, 30), TextColor3 = Color3.fromRGB(175, 175, 190) }) end)
+	return b
+end
+
+local kBadge = makeHdrBtn(-92, "K", 24)
+local minBtn = makeHdrBtn(-63, "–", 24)
+local clsBtn = makeHdrBtn(-34, "×", 24)
 
 local sep = Instance.new("Frame", f)
-sep.Size, sep.Position = UDim2.new(1, -24, 0, 1), UDim2.fromOffset(12, 38)
-sep.BackgroundColor3, sep.BorderSizePixel = Color3.fromRGB(34, 34, 38), 0
+sep.Size, sep.Position = UDim2.new(1, -24, 0, 1), UDim2.fromOffset(12, 42)
+sep.BackgroundColor3, sep.BorderSizePixel = Color3.fromRGB(34, 34, 42), 0
 
 -- Плавное перетаскивание
 local drag, dIn, dStart, sPos
@@ -445,87 +713,146 @@ end)
 hdr.InputChanged:Connect(function(i)
 	if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then dIn = i end
 end)
-UIS.InputChanged:Connect(function(i)
+bind(UIS.InputChanged, function(i)
 	if i == dIn and drag then
 		local d = i.Position - dStart
-		tw(f, 0.08, {Position = UDim2.new(sPos.X.Scale, sPos.X.Offset + d.X, sPos.Y.Scale, sPos.Y.Offset + d.Y)})
+		tw(f, 0.08, { Position = UDim2.new(sPos.X.Scale, sPos.X.Offset + d.X, sPos.Y.Scale, sPos.Y.Offset + d.Y) })
 	end
 end)
 
--- Блок с иконкой игрока, цитатой и дискордом
-local qBox = Instance.new("Frame", f)
-qBox.Size, qBox.Position = UDim2.new(1, -24, 0, 74), UDim2.fromOffset(12, 46)
-qBox.BackgroundColor3, qBox.BorderSizePixel = Color3.fromRGB(22, 22, 26), 0
-Instance.new("UICorner", qBox).CornerRadius = UDim.new(0, 8)
-Instance.new("UIStroke", qBox).Color = Color3.fromRGB(42, 42, 48)
+local body = Instance.new("Frame", f)
+body.Size, body.Position, body.BackgroundTransparency = UDim2.new(1, 0, 1, -44), UDim2.fromOffset(0, 44), 1
+
+local minimized = false
+minBtn.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	minBtn.Text = minimized and "+" or "–"
+	tw(f, 0.25, { Size = UDim2.fromOffset(316, minimized and MINI_H or FULL_H) })
+	body.Visible = not minimized
+end)
+clsBtn.MouseButton1Click:Connect(function()
+	getgenv().__GWGen = (getgenv().__GWGen or 0) + 1
+	cleanup()
+end)
+
+-- === БЛОК С АВАТАРОМ, ЦИТАТОЙ И ДИСКОРДОМ (СОХРАНЁН И УЛУЧШЕН) ===
+local qBox = Instance.new("Frame", body)
+qBox.Size, qBox.Position = UDim2.new(1, -24, 0, 76), UDim2.fromOffset(12, 4)
+qBox.BackgroundColor3, qBox.BorderSizePixel = Color3.fromRGB(20, 20, 26), 0
+Instance.new("UICorner", qBox).CornerRadius = UDim.new(0, 10)
+local qGrad = Instance.new("UIGradient", qBox)
+qGrad.Color = ColorSequence.new(Color3.fromRGB(26, 26, 34), Color3.fromRGB(18, 18, 22))
+qGrad.Rotation = 90
+local qSt = Instance.new("UIStroke", qBox)
+qSt.Color, qSt.Thickness = Color3.fromRGB(44, 44, 54), 1
+
+local qBar = Instance.new("Frame", qBox)
+qBar.Size, qBar.Position, qBar.BorderSizePixel = UDim2.fromOffset(3, 52), UDim2.fromOffset(0, 12), 0
+Instance.new("UICorner", qBar).CornerRadius = UDim.new(1, 0)
+regTheme(qBar, "BackgroundColor3", "accent")
 
 local avatar = Instance.new("ImageLabel", qBox)
-avatar.Size, avatar.Position = UDim2.fromOffset(48, 48), UDim2.fromOffset(10, 13)
-avatar.BackgroundColor3, avatar.BorderSizePixel = Color3.fromRGB(28, 28, 34), 0
+avatar.Size, avatar.Position = UDim2.fromOffset(48, 48), UDim2.fromOffset(12, 14)
+avatar.BackgroundColor3, avatar.BorderSizePixel = Color3.fromRGB(28, 28, 36), 0
 avatar.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(LP.UserId) .. "&w=150&h=150"
 Instance.new("UICorner", avatar).CornerRadius = UDim.new(1, 0)
 local avStroke = Instance.new("UIStroke", avatar)
-avStroke.Color, avStroke.Thickness = Color3.fromRGB(70, 70, 80), 1
+avStroke.Thickness = 1.5
+regTheme(avStroke, "Color", "accent")
 
 local qText = Instance.new("TextLabel", qBox)
-qText.Size, qText.Position, qText.BackgroundTransparency = UDim2.new(1, -76, 0, 44), UDim2.fromOffset(68, 7), 1
-qText.Font, qText.TextSize, qText.TextColor3 = Enum.Font.GothamBold, 12, Color3.fromRGB(240, 240, 248)
-qText.LineHeight = 1.15
+qText.Size, qText.Position, qText.BackgroundTransparency = UDim2.new(1, -78, 0, 44), UDim2.fromOffset(68, 7), 1
+qText.Font, qText.TextSize, qText.TextColor3 = Enum.Font.GothamBold, 11, Color3.fromRGB(242, 242, 250)
+qText.LineHeight = 1.16
 qText.TextWrapped, qText.TextXAlignment, qText.TextYAlignment = true, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
 qText.Text = "«мораль заканчивается там, где есть гарантия полной безнаказанности»"
 
 local qDiscord = Instance.new("TextButton", qBox)
-qDiscord.Size, qDiscord.Position, qDiscord.BackgroundTransparency = UDim2.fromOffset(115, 16), UDim2.fromOffset(68, 53), 1
-qDiscord.Font, qDiscord.TextSize, qDiscord.TextColor3 = Enum.Font.GothamBold, 11, Color3.fromRGB(150, 155, 180)
+qDiscord.Size, qDiscord.Position, qDiscord.BackgroundTransparency = UDim2.fromOffset(118, 17), UDim2.fromOffset(68, 54), 1
+qDiscord.Font, qDiscord.TextSize = Enum.Font.GothamBold, 11
 qDiscord.TextXAlignment = Enum.TextXAlignment.Left
 qDiscord.Text = "ds: vovausko88"
+regTheme(qDiscord, "TextColor3", "accent")
 qDiscord.MouseButton1Click:Connect(function()
 	if type(setclipboard) == "function" then
 		pcall(setclipboard, "vovausko88")
 		qDiscord.Text = "скопировано!"
-		task.delay(1.2, function() if qDiscord and qDiscord.Parent then qDiscord.Text = "ds: vovausko88" end end)
+		notify("Discord скопирован: vovausko88")
+		task.delay(1.3, function() if qDiscord and qDiscord.Parent then qDiscord.Text = "ds: vovausko88" end end)
 	end
 end)
 
 local qAuthor = Instance.new("TextLabel", qBox)
-qAuthor.Size, qAuthor.Position, qAuthor.BackgroundTransparency = UDim2.new(1, -76, 0, 16), UDim2.fromOffset(68, 53), 1
-qAuthor.Font, qAuthor.TextSize, qAuthor.TextColor3 = Enum.Font.GothamBold, 11, Color3.fromRGB(180, 180, 195)
+qAuthor.Size, qAuthor.Position, qAuthor.BackgroundTransparency = UDim2.new(1, -78, 0, 17), UDim2.fromOffset(68, 54), 1
+qAuthor.Font, qAuthor.TextSize, qAuthor.TextColor3 = Enum.Font.GothamBold, 11, Color3.fromRGB(178, 178, 196)
 qAuthor.TextXAlignment = Enum.TextXAlignment.Right
 qAuthor.Text = "— вова88"
 
--- Карточка статуса
-local sBox = Instance.new("Frame", f)
-sBox.Size, sBox.Position = UDim2.new(1, -24, 0, 56), UDim2.fromOffset(12, 128)
-sBox.BackgroundColor3, sBox.BorderSizePixel = Color3.fromRGB(20, 20, 24), 0
-Instance.new("UICorner", sBox).CornerRadius = UDim.new(0, 8)
-Instance.new("UIStroke", sBox).Color = Color3.fromRGB(36, 36, 42)
+-- === ВКЛАДКИ ===
+local tabBar = Instance.new("Frame", body)
+tabBar.Size, tabBar.Position = UDim2.new(1, -24, 0, 32), UDim2.fromOffset(12, 88)
+tabBar.BackgroundColor3, tabBar.BorderSizePixel = Color3.fromRGB(18, 18, 24), 0
+Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 9)
+Instance.new("UIStroke", tabBar).Color = Color3.fromRGB(36, 36, 44)
 
-local letBox = Instance.new("TextLabel", sBox)
-letBox.Size, letBox.Position = UDim2.fromOffset(48, 40), UDim2.fromOffset(8, 8)
-letBox.BackgroundColor3, letBox.BorderSizePixel = Color3.fromRGB(28, 28, 34), 0
-letBox.Font, letBox.TextSize, letBox.TextColor3 = Enum.Font.GothamBold, 16, Color3.fromRGB(245, 245, 250)
-letBox.Text = "-"
-Instance.new("UICorner", letBox).CornerRadius = UDim.new(0, 6)
-Instance.new("UIStroke", letBox).Color = Color3.fromRGB(50, 50, 58)
+local tabSlider = Instance.new("Frame", tabBar)
+tabSlider.Size, tabSlider.Position = UDim2.new(1/3, -4, 1, -6), UDim2.new(0, 3, 0, 3)
+tabSlider.BorderSizePixel = 0
+Instance.new("UICorner", tabSlider).CornerRadius = UDim.new(0, 7)
+regTheme(tabSlider, "BackgroundColor3", "dark")
 
-local sLbl = Instance.new("TextLabel", sBox)
-sLbl.Size, sLbl.Position, sLbl.BackgroundTransparency = UDim2.new(1, -68, 1, -10), UDim2.fromOffset(64, 5), 1
-sLbl.Font, sLbl.TextSize, sLbl.TextColor3 = Enum.Font.GothamSemibold, 12, Color3.fromRGB(220, 220, 230)
-sLbl.LineHeight = 1.2
-sLbl.TextXAlignment, sLbl.TextYAlignment = Enum.TextXAlignment.Left, Enum.TextYAlignment.Center
-sLbl.Text = "Загрузка базы..."
+local pages = {}
+local tabBtns = {}
+local activeTab = "main"
+local TAB_LIST = { { id = "main", txt = "Главная" }, { id = "cfg", txt = "Настройки" }, { id = "dict", txt = "Словарь" } }
 
--- Свитч-переключатель с анимацией
-local function makeToggle(y, text, def, cb)
-	local row = Instance.new("TextButton", f)
-	row.Size, row.Position, row.AutoButtonColor = UDim2.new(1, -24, 0, 34), UDim2.fromOffset(12, y), false
-	row.BackgroundColor3, row.BorderSizePixel, row.Text = Color3.fromRGB(22, 22, 26), 0, ""
-	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
-	local st = Instance.new("UIStroke", row) st.Color = Color3.fromRGB(36, 36, 42)
+local function switchTab(id)
+	activeTab = id
+	local th = curTheme()
+	for idx, info in ipairs(TAB_LIST) do
+		local act = (info.id == id)
+		pages[info.id].Visible = act
+		tw(tabBtns[info.id], 0.2, { TextColor3 = act and th.accent or Color3.fromRGB(145, 145, 162) })
+		if act then
+			tw(tabSlider, 0.24, { Position = UDim2.new((idx - 1) / 3, idx == 1 and 3 or 2, 0, 3) }, Enum.EasingStyle.Quart)
+		end
+	end
+end
+
+table.insert(themeCallbacks, function(th, d)
+	for _, info in ipairs(TAB_LIST) do
+		local act = (info.id == activeTab)
+		tw(tabBtns[info.id], d, { TextColor3 = act and th.accent or Color3.fromRGB(145, 145, 162) })
+	end
+end)
+
+for idx, info in ipairs(TAB_LIST) do
+	local b = Instance.new("TextButton", tabBar)
+	b.Size = UDim2.new(1/3, -4, 1, -6)
+	b.Position = UDim2.new((idx - 1) / 3, idx == 1 and 3 or 2, 0, 3)
+	b.BackgroundTransparency, b.AutoButtonColor = 1, false
+	b.Font, b.TextSize, b.Text, b.ZIndex = Enum.Font.GothamBold, 11, info.txt, 3
+	tabBtns[info.id] = b
+
+	local pg = Instance.new("Frame", body)
+	pg.Size, pg.Position, pg.BackgroundTransparency = UDim2.new(1, -24, 0, 310), UDim2.fromOffset(12, 128), 1
+	pg.Visible = (info.id == "main")
+	pages[info.id] = pg
+
+	b.MouseButton1Click:Connect(function() switchTab(info.id) end)
+end
+
+-- === ВСПОМОГАТЕЛЬНЫЕ UI-КОМПОНЕНТЫ ===
+local function makeToggle(parent, y, text, def, cb)
+	local row = Instance.new("TextButton", parent)
+	row.Size, row.Position, row.AutoButtonColor = UDim2.new(1, 0, 0, 34), UDim2.fromOffset(0, y), false
+	row.BackgroundColor3, row.BorderSizePixel, row.Text = Color3.fromRGB(20, 20, 26), 0, ""
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 9)
+	Instance.new("UIStroke", row).Color = Color3.fromRGB(36, 36, 44)
 
 	local lbl = Instance.new("TextLabel", row)
 	lbl.Size, lbl.Position, lbl.BackgroundTransparency = UDim2.new(1, -60, 1, 0), UDim2.fromOffset(12, 0), 1
-	lbl.Font, lbl.TextSize, lbl.TextXAlignment = Enum.Font.GothamSemibold, 12, Enum.TextXAlignment.Left
+	lbl.Font, lbl.TextSize, lbl.TextXAlignment = Enum.Font.GothamMedium, 12, Enum.TextXAlignment.Left
 	lbl.Text = text
 
 	local pill = Instance.new("Frame", row)
@@ -537,60 +864,211 @@ local function makeToggle(y, text, def, cb)
 	knob.Size, knob.BorderSizePixel = UDim2.fromOffset(14, 14), 0
 	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
-	local function set(on, fast)
+	local state = def
+	local function render(fast)
+		local th = curTheme()
 		local d = fast and 0.01 or 0.22
-		tw(lbl, d, {TextColor3 = on and Color3.fromRGB(242, 242, 248) or Color3.fromRGB(150, 150, 162)})
-		tw(pill, d, {BackgroundColor3 = on and Color3.fromRGB(215, 215, 225) or Color3.fromRGB(34, 34, 40)})
+		tw(lbl, d, { TextColor3 = state and Color3.fromRGB(244, 244, 252) or Color3.fromRGB(145, 145, 160) })
+		tw(pill, d, { BackgroundColor3 = state and th.accent or Color3.fromRGB(34, 34, 42) })
 		tw(knob, d, {
-			Position = on and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2),
-			BackgroundColor3 = on and Color3.fromRGB(16, 16, 19) or Color3.fromRGB(120, 120, 130)
+			Position = state and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2),
+			BackgroundColor3 = state and th.text or Color3.fromRGB(125, 125, 138)
 		})
 	end
-	set(def, true)
-	row.MouseEnter:Connect(function() tw(row, 0.15, {BackgroundColor3 = Color3.fromRGB(27, 27, 32)}) end)
-	row.MouseLeave:Connect(function() tw(row, 0.15, {BackgroundColor3 = Color3.fromRGB(22, 22, 26)}) end)
-	row.MouseButton1Click:Connect(function() cb(set) end)
+	table.insert(themeCallbacks, function(_, d) render(d <= 0.02) end)
+	render(true)
+
+	row.MouseEnter:Connect(function() tw(row, 0.14, { BackgroundColor3 = Color3.fromRGB(26, 26, 34) }) end)
+	row.MouseLeave:Connect(function() tw(row, 0.14, { BackgroundColor3 = Color3.fromRGB(20, 20, 26) }) end)
+	row.MouseButton1Click:Connect(function()
+		state = not state
+		render(false)
+		cb(state)
+		saveConfig()
+	end)
+	return function(v) state = v render(false) end
 end
 
-makeToggle(192, "Авто-ответ", true, function(set)
-	Cfg.solve = not Cfg.solve
-	set(Cfg.solve)
-	tw(dot, 0.25, {BackgroundColor3 = Cfg.solve and Color3.fromRGB(220, 220, 230) or Color3.fromRGB(75, 75, 85)})
+-- === ВКЛАДКА 1: ГЛАВНАЯ ===
+local pMain = pages.main
+
+local sBox = Instance.new("Frame", pMain)
+sBox.Size, sBox.Position = UDim2.new(1, 0, 0, 62), UDim2.fromOffset(0, 0)
+sBox.BackgroundColor3, sBox.BorderSizePixel = Color3.fromRGB(20, 20, 26), 0
+Instance.new("UICorner", sBox).CornerRadius = UDim.new(0, 10)
+Instance.new("UIStroke", sBox).Color = Color3.fromRGB(38, 38, 48)
+
+local letBox = Instance.new("TextLabel", sBox)
+letBox.Size, letBox.Position = UDim2.fromOffset(48, 46), UDim2.fromOffset(8, 8)
+letBox.BackgroundColor3, letBox.BorderSizePixel = Color3.fromRGB(28, 28, 36), 0
+letBox.Font, letBox.TextSize = Enum.Font.GothamBold, 17
+letBox.Text = "-"
+Instance.new("UICorner", letBox).CornerRadius = UDim.new(0, 8)
+local letSt = Instance.new("UIStroke", letBox)
+regTheme(letSt, "Color", "accent")
+regTheme(letBox, "TextColor3", "accent")
+
+local statusBadge = Instance.new("TextLabel", sBox)
+statusBadge.Size, statusBadge.Position, statusBadge.BackgroundTransparency = UDim2.new(1, -72, 0, 18), UDim2.fromOffset(64, 7), 1
+statusBadge.Font, statusBadge.TextSize, statusBadge.TextXAlignment = Enum.Font.GothamBold, 11, Enum.TextXAlignment.Left
+statusBadge.Text = "● Загрузка словаря..."
+regTheme(statusBadge, "TextColor3", "accent")
+
+local sLbl = Instance.new("TextLabel", sBox)
+sLbl.Size, sLbl.Position, sLbl.BackgroundTransparency = UDim2.new(1, -72, 0, 32), UDim2.fromOffset(64, 24), 1
+sLbl.Font, sLbl.TextSize, sLbl.TextColor3 = Enum.Font.GothamMedium, 11, Color3.fromRGB(205, 205, 220)
+sLbl.LineHeight = 1.22
+sLbl.TextXAlignment, sLbl.TextYAlignment = Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
+sLbl.Text = "База: 0  |  Решено: 0\nСлово: -"
+
+-- Карточка живых подсказок (3 кликабельных кандидата)
+local candBox = Instance.new("Frame", pMain)
+candBox.Size, candBox.Position = UDim2.new(1, 0, 0, 56), UDim2.fromOffset(0, 70)
+candBox.BackgroundColor3, candBox.BorderSizePixel = Color3.fromRGB(20, 20, 26), 0
+Instance.new("UICorner", candBox).CornerRadius = UDim.new(0, 10)
+Instance.new("UIStroke", candBox).Color = Color3.fromRGB(36, 36, 44)
+
+local candTitle = Instance.new("TextLabel", candBox)
+candTitle.Size, candTitle.Position, candTitle.BackgroundTransparency = UDim2.new(1, -16, 0, 16), UDim2.fromOffset(10, 5), 1
+candTitle.Font, candTitle.TextSize, candTitle.TextColor3 = Enum.Font.GothamBold, 10, Color3.fromRGB(145, 145, 165)
+candTitle.TextXAlignment, candTitle.Text = Enum.TextXAlignment.Left, "ПОДСКАЗКИ (КЛИК — ОТПРАВИТЬ)"
+
+local candBtns = {}
+local candWords = {}
+for i = 1, 3 do
+	local cb = Instance.new("TextButton", candBox)
+	cb.Size = UDim2.new(1/3, -8, 0, 25)
+	cb.Position = UDim2.new((i - 1) / 3, i == 1 and 8 or 4, 0, 24)
+	cb.BackgroundColor3, cb.BorderSizePixel, cb.AutoButtonColor = Color3.fromRGB(28, 28, 36), 0, false
+	cb.Font, cb.TextSize, cb.TextColor3 = Enum.Font.GothamMedium, 11, Color3.fromRGB(220, 220, 234)
+	cb.TextTruncate = Enum.TextTruncate.AtEnd
+	cb.Text = "—"
+	Instance.new("UICorner", cb).CornerRadius = UDim.new(0, 6)
+	Instance.new("UIStroke", cb).Color = Color3.fromRGB(44, 44, 54)
+	cb.MouseEnter:Connect(function()
+		if candWords[i] then tw(cb, 0.12, { BackgroundColor3 = curTheme().dark, TextColor3 = curTheme().accent }) end
+	end)
+	cb.MouseLeave:Connect(function()
+		tw(cb, 0.12, { BackgroundColor3 = Color3.fromRGB(28, 28, 36), TextColor3 = Color3.fromRGB(220, 220, 234) })
+	end)
+	cb.MouseButton1Click:Connect(function()
+		local w = candWords[i]
+		if w and G.phase == "playing" and G.turn == G.you and Dict.ok then
+			submit(w)
+			notify("Отправлено: " .. w)
+		elseif w and type(setclipboard) == "function" then
+			pcall(setclipboard, w)
+			notify("Скопировано: " .. w)
+		end
+	end)
+	candBtns[i] = cb
+end
+
+makeToggle(pMain, 134, "Авто-ответ", Cfg.solve, function(on)
+	Cfg.solve = on
+	if not on then S.plan = nil S.typing = false end
 end)
 
-makeToggle(232, "Без плохих окончаний", true, function(set)
-	Cfg.safe = not Cfg.safe
-	set(Cfg.safe)
+makeToggle(pMain, 174, "Без плохих окончаний (й, ь, ъ, ы)", Cfg.safe, function(on)
+	Cfg.safe = on
+	bumpVer()
 end)
 
--- Настройка МИН и МАКС длины слова
+-- Селектор режима (LEGIT / SUPER / RAGE)
+local mFrame = Instance.new("Frame", pMain)
+mFrame.Size, mFrame.Position = UDim2.new(1, 0, 0, 36), UDim2.fromOffset(0, 216)
+mFrame.BackgroundColor3, mFrame.BorderSizePixel = Color3.fromRGB(18, 18, 24), 0
+Instance.new("UICorner", mFrame).CornerRadius = UDim.new(0, 9)
+Instance.new("UIStroke", mFrame).Color = Color3.fromRGB(36, 36, 44)
+
+local mList = { {id="legit", txt="LEGIT"}, {id="superlegit", txt="SUPER"}, {id="rage", txt="RAGE"} }
+local mBtns = {}
+local function syncModeUI(fast)
+	local th = curTheme()
+	local d = fast and 0.01 or 0.2
+	for _, info in ipairs(mList) do
+		local act = (info.id == Cfg.mode)
+		tw(mBtns[info.id], d, {
+			BackgroundColor3 = act and th.dark or Color3.fromRGB(18, 18, 24),
+			TextColor3 = act and th.accent or Color3.fromRGB(135, 135, 150)
+		})
+	end
+end
+table.insert(themeCallbacks, function(_, d) syncModeUI(d <= 0.02) end)
+
+for idx, info in ipairs(mList) do
+	local b = Instance.new("TextButton", mFrame)
+	b.Size = UDim2.new(1/3, -4, 1, -6)
+	b.Position = UDim2.new((idx - 1) / 3, idx == 1 and 3 or 2, 0, 3)
+	b.AutoButtonColor, b.BorderSizePixel = false, 0
+	b.Font, b.TextSize, b.Text = Enum.Font.GothamBold, 11, info.txt
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+	mBtns[info.id] = b
+	b.MouseButton1Click:Connect(function()
+		Cfg.mode = info.id
+		syncModeUI(false)
+		saveConfig()
+	end)
+end
+
+-- Главная кнопка мгновенного ответа
+local actBtn = Instance.new("TextButton", pMain)
+actBtn.Size, actBtn.Position, actBtn.AutoButtonColor = UDim2.new(1, 0, 0, 40), UDim2.fromOffset(0, 260), false
+actBtn.BorderSizePixel = 0
+actBtn.Font, actBtn.TextSize = Enum.Font.GothamBold, 13
+actBtn.Text = "⚡ Ответить мгновенно"
+Instance.new("UICorner", actBtn).CornerRadius = UDim.new(0, 10)
+regTheme(actBtn, "BackgroundColor3", "accent")
+regTheme(actBtn, "TextColor3", "text")
+
+actBtn.MouseEnter:Connect(function() tw(actBtn, 0.14, { BackgroundTransparency = 0.12 }) end)
+actBtn.MouseLeave:Connect(function() tw(actBtn, 0.14, { BackgroundTransparency = 0 }) end)
+actBtn.MouseButton1Click:Connect(function()
+	tw(actBtn, 0.07, { BackgroundTransparency = 0.3 })
+	task.delay(0.12, function() tw(actBtn, 0.18, { BackgroundTransparency = 0 }) end)
+	if G.phase == "playing" and G.turn == G.you and Dict.ok then
+		local w = pick(G.let)
+		if w then
+			submit(w)
+			notify("Ответ: " .. w)
+		else
+			notify("Слова не найдены")
+		end
+	else
+		notify("Сейчас не твой ход")
+	end
+end)
+
+-- === ВКЛАДКА 2: НАСТРОЙКИ ===
+local pCfg = pages.cfg
+
 local minLbl, maxLbl
 local function makeStepper(x, y, w, prefix, getVal, onStep)
-	local box = Instance.new("Frame", f)
-	box.Size, box.Position = UDim2.fromOffset(w, 34), UDim2.fromOffset(x, y)
-	box.BackgroundColor3, box.BorderSizePixel = Color3.fromRGB(22, 22, 26), 0
-	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 8)
-	Instance.new("UIStroke", box).Color = Color3.fromRGB(36, 36, 42)
+	local box = Instance.new("Frame", pCfg)
+	box.Size, box.Position = UDim2.fromOffset(w, 36), UDim2.fromOffset(x, y)
+	box.BackgroundColor3, box.BorderSizePixel = Color3.fromRGB(20, 20, 26), 0
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 9)
+	Instance.new("UIStroke", box).Color = Color3.fromRGB(36, 36, 44)
 
 	local lbl = Instance.new("TextLabel", box)
-	lbl.Size, lbl.Position, lbl.BackgroundTransparency = UDim2.fromOffset(72, 34), UDim2.fromOffset(10, 0), 1
-	lbl.Font, lbl.TextSize, lbl.TextColor3 = Enum.Font.GothamSemibold, 12, Color3.fromRGB(235, 235, 242)
+	lbl.Size, lbl.Position, lbl.BackgroundTransparency = UDim2.fromOffset(74, 36), UDim2.fromOffset(10, 0), 1
+	lbl.Font, lbl.TextSize, lbl.TextColor3 = Enum.Font.GothamMedium, 12, Color3.fromRGB(238, 238, 246)
 	lbl.TextXAlignment = Enum.TextXAlignment.Left
 	lbl.Text = prefix .. ": " .. tostring(getVal())
 
 	local function mkBtn(bx, txt, d)
 		local b = Instance.new("TextButton", box)
-		b.Size, b.Position, b.AutoButtonColor = UDim2.fromOffset(24, 24), UDim2.fromOffset(bx, 5), false
-		b.BackgroundColor3, b.BorderSizePixel = Color3.fromRGB(32, 32, 38), 0
-		b.Font, b.TextSize, b.TextColor3 = Enum.Font.GothamBold, 14, Color3.fromRGB(220, 220, 230)
+		b.Size, b.Position, b.AutoButtonColor = UDim2.fromOffset(25, 24), UDim2.fromOffset(bx, 6), false
+		b.BackgroundColor3, b.BorderSizePixel = Color3.fromRGB(30, 30, 38), 0
+		b.Font, b.TextSize, b.TextColor3 = Enum.Font.GothamBold, 14, Color3.fromRGB(225, 225, 238)
 		b.Text = txt
 		Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-		b.MouseEnter:Connect(function() tw(b, 0.12, {BackgroundColor3 = Color3.fromRGB(46, 46, 54)}) end)
-		b.MouseLeave:Connect(function() tw(b, 0.12, {BackgroundColor3 = Color3.fromRGB(32, 32, 38)}) end)
+		b.MouseEnter:Connect(function() tw(b, 0.12, { BackgroundColor3 = curTheme().dark, TextColor3 = curTheme().accent }) end)
+		b.MouseLeave:Connect(function() tw(b, 0.12, { BackgroundColor3 = Color3.fromRGB(30, 30, 38), TextColor3 = Color3.fromRGB(225, 225, 238) }) end)
 		b.MouseButton1Click:Connect(function() onStep(d) end)
 	end
-	mkBtn(w - 56, "-", -1)
-	mkBtn(w - 28, "+", 1)
+	mkBtn(w - 58, "−", -1)
+	mkBtn(w - 30, "+", 1)
 	return lbl
 end
 
@@ -599,178 +1077,369 @@ local function syncLenUI()
 	if maxLbl then maxLbl.Text = "Макс: " .. tostring(Cfg.maxL) end
 end
 
-minLbl = makeStepper(12, 272, 133, "Мин", function() return Cfg.minL end, function(d)
+minLbl = makeStepper(0, 0, 142, "Мин", function() return Cfg.minL end, function(d)
 	Cfg.minL = math.clamp(Cfg.minL + d, 3, 28)
 	if Cfg.minL > Cfg.maxL then Cfg.maxL = Cfg.minL end
-	syncLenUI()
+	syncLenUI() bumpVer() saveConfig()
 end)
-
-maxLbl = makeStepper(151, 272, 133, "Макс", function() return Cfg.maxL end, function(d)
+maxLbl = makeStepper(150, 0, 142, "Макс", function() return Cfg.maxL end, function(d)
 	Cfg.maxL = math.clamp(Cfg.maxL + d, 3, 28)
 	if Cfg.maxL < Cfg.minL then Cfg.minL = Cfg.maxL end
-	syncLenUI()
+	syncLenUI() bumpVer() saveConfig()
 end)
 
--- === ВЫБОР ПРИОРИТЕТА БУКВЫ КЛИКОМ МЫШКИ (БЕЗ ВВОДА С КЛАВИАТУРЫ) ===
-local pRow = Instance.new("TextButton", f)
-pRow.Size, pRow.Position, pRow.AutoButtonColor = UDim2.new(1, -24, 0, 34), UDim2.fromOffset(12, 312), false
-pRow.BackgroundColor3, pRow.BorderSizePixel, pRow.Text = Color3.fromRGB(22, 22, 26), 0, ""
-Instance.new("UICorner", pRow).CornerRadius = UDim.new(0, 8)
-Instance.new("UIStroke", pRow).Color = Color3.fromRGB(36, 36, 42)
+-- Приоритетная буква + оверлей выбора внутри окна
+local pRow = Instance.new("TextButton", pCfg)
+pRow.Size, pRow.Position, pRow.AutoButtonColor = UDim2.new(1, 0, 0, 36), UDim2.fromOffset(0, 44), false
+pRow.BackgroundColor3, pRow.BorderSizePixel, pRow.Text = Color3.fromRGB(20, 20, 26), 0, ""
+Instance.new("UICorner", pRow).CornerRadius = UDim.new(0, 9)
+Instance.new("UIStroke", pRow).Color = Color3.fromRGB(36, 36, 44)
 
 local pLbl = Instance.new("TextLabel", pRow)
 pLbl.Size, pLbl.Position, pLbl.BackgroundTransparency = UDim2.new(1, -76, 1, 0), UDim2.fromOffset(12, 0), 1
-pLbl.Font, pLbl.TextSize, pLbl.TextColor3 = Enum.Font.GothamSemibold, 12, Color3.fromRGB(235, 235, 242)
+pLbl.Font, pLbl.TextSize, pLbl.TextColor3 = Enum.Font.GothamMedium, 12, Color3.fromRGB(238, 238, 246)
 pLbl.TextXAlignment = Enum.TextXAlignment.Left
-pLbl.Text = "Приоритет буквы: ВЫКЛ"
 
--- Выпадающая панель с кнопками всех букв справа от меню
-local pPop = Instance.new("Frame", f)
-pPop.Size, pPop.Position = UDim2.fromOffset(210, 218), UDim2.new(1, 8, 0, 192)
-pPop.BackgroundColor3, pPop.BorderSizePixel = Color3.fromRGB(18, 18, 22), 0
-pPop.Visible = false
-Instance.new("UICorner", pPop).CornerRadius = UDim.new(0, 10)
-Instance.new("UIStroke", pPop).Color = Color3.fromRGB(48, 48, 56)
+local pOverlay = Instance.new("Frame", f)
+pOverlay.Size, pOverlay.Position = UDim2.new(1, -16, 0, 314), UDim2.fromOffset(8, 170)
+pOverlay.BackgroundColor3, pOverlay.BorderSizePixel = Color3.fromRGB(16, 16, 22), 0
+pOverlay.Visible, pOverlay.ZIndex = false, 30
+Instance.new("UICorner", pOverlay).CornerRadius = UDim.new(0, 12)
+local poSt = Instance.new("UIStroke", pOverlay)
+poSt.Thickness = 1.2
+regTheme(poSt, "Color", "accent")
 
-local offBtn = Instance.new("TextButton", pPop)
-offBtn.Size, offBtn.Position, offBtn.AutoButtonColor = UDim2.new(1, -16, 0, 26), UDim2.fromOffset(8, 8), false
-offBtn.BackgroundColor3, offBtn.BorderSizePixel = Color3.fromRGB(46, 46, 54), 0
-offBtn.Font, offBtn.TextSize, offBtn.TextColor3 = Enum.Font.GothamBold, 11, Color3.fromRGB(245, 245, 250)
+local poTitle = Instance.new("TextLabel", pOverlay)
+poTitle.Size, poTitle.Position, poTitle.BackgroundTransparency = UDim2.new(1, -44, 0, 28), UDim2.fromOffset(12, 4), 1
+poTitle.Font, poTitle.TextSize, poTitle.TextColor3 = Enum.Font.GothamBold, 12, Color3.fromRGB(240, 240, 250)
+poTitle.TextXAlignment, poTitle.Text, poTitle.ZIndex = Enum.TextXAlignment.Left, "Приоритетная последняя буква", 31
+
+local poClose = Instance.new("TextButton", pOverlay)
+poClose.Size, poClose.Position = UDim2.fromOffset(24, 24), UDim2.new(1, -30, 0, 6)
+poClose.BackgroundColor3, poClose.BorderSizePixel, poClose.AutoButtonColor = Color3.fromRGB(28, 28, 36), 0, false
+poClose.Font, poClose.TextSize, poClose.TextColor3 = Enum.Font.GothamBold, 12, Color3.fromRGB(200, 200, 215)
+poClose.Text, poClose.ZIndex = "×", 31
+Instance.new("UICorner", poClose).CornerRadius = UDim.new(0, 6)
+poClose.MouseButton1Click:Connect(function() pOverlay.Visible = false end)
+
+local offBtn = Instance.new("TextButton", pOverlay)
+offBtn.Size, offBtn.Position, offBtn.AutoButtonColor = UDim2.new(1, -20, 0, 28), UDim2.fromOffset(10, 36), false
+offBtn.BorderSizePixel, offBtn.ZIndex = 0, 31
+offBtn.Font, offBtn.TextSize = Enum.Font.GothamBold, 11
 offBtn.Text = "ВЫКЛ (Без приоритета)"
-Instance.new("UICorner", offBtn).CornerRadius = UDim.new(0, 6)
+Instance.new("UICorner", offBtn).CornerRadius = UDim.new(0, 7)
 
 local pBtns = { [""] = offBtn }
 local pIdx = 1
+for i, ch in ipairs(PRIO_LIST) do if ch == Cfg.prio then pIdx = i break end end
 
 local function syncPrioUI()
+	local th = curTheme()
 	pLbl.Text = "Приоритет буквы: " .. (Cfg.prio == "" and "ВЫКЛ" or ruUp(Cfg.prio))
 	for ch, b in pairs(pBtns) do
 		local act = (ch == Cfg.prio)
-		b.BackgroundColor3 = act and Color3.fromRGB(58, 58, 70) or Color3.fromRGB(26, 26, 32)
-		b.TextColor3 = act and Color3.fromRGB(248, 248, 255) or Color3.fromRGB(165, 165, 178)
+		b.BackgroundColor3 = act and th.accent or Color3.fromRGB(26, 26, 34)
+		b.TextColor3 = act and th.text or Color3.fromRGB(185, 185, 202)
 	end
 end
+table.insert(themeCallbacks, function() syncPrioUI() end)
 
 offBtn.MouseButton1Click:Connect(function()
 	Cfg.prio, pIdx = "", 1
-	syncPrioUI()
-	pPop.Visible = false
+	syncPrioUI() bumpVer() saveConfig()
+	pOverlay.Visible = false
 end)
 
 for i = 2, #PRIO_LIST do
 	local ch = PRIO_LIST[i]
 	local idx0 = i - 2
 	local col, row = idx0 % 6, math.floor(idx0 / 6)
-	local b = Instance.new("TextButton", pPop)
-	b.Size = UDim2.fromOffset(29, 29)
-	b.Position = UDim2.fromOffset(8 + col * 33, 40 + row * 34)
-	b.AutoButtonColor, b.BorderSizePixel = false, 0
-	b.Font, b.TextSize, b.Text = Enum.Font.GothamBold, 12, ruUp(ch)
-	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	local b = Instance.new("TextButton", pOverlay)
+	b.Size = UDim2.fromOffset(42, 40)
+	b.Position = UDim2.fromOffset(10 + col * 47, 72 + row * 46)
+	b.AutoButtonColor, b.BorderSizePixel, b.ZIndex = false, 0, 31
+	b.Font, b.TextSize, b.Text = Enum.Font.GothamBold, 13, ruUp(ch)
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
 	pBtns[ch] = b
 	b.MouseButton1Click:Connect(function()
 		Cfg.prio, pIdx = ch, i
-		syncPrioUI()
-		pPop.Visible = false
+		syncPrioUI() bumpVer() saveConfig()
+		pOverlay.Visible = false
 	end)
 end
-syncPrioUI()
 
 local function stepPrio(d)
 	pIdx = ((pIdx - 1 + d) % #PRIO_LIST) + 1
 	Cfg.prio = PRIO_LIST[pIdx]
-	syncPrioUI()
+	syncPrioUI() bumpVer() saveConfig()
 end
-
-for _, info in ipairs({ {x = 216, t = "<", d = -1}, {x = 244, t = ">", d = 1} }) do
+for _, info in ipairs({ {x = 234, t = "<", d = -1}, {x = 262, t = ">", d = 1} }) do
 	local b = Instance.new("TextButton", pRow)
-	b.Size, b.Position, b.AutoButtonColor = UDim2.fromOffset(24, 24), UDim2.fromOffset(info.x, 5), false
-	b.BackgroundColor3, b.BorderSizePixel = Color3.fromRGB(32, 32, 38), 0
-	b.Font, b.TextSize, b.TextColor3 = Enum.Font.GothamBold, 12, Color3.fromRGB(220, 220, 230)
+	b.Size, b.Position, b.AutoButtonColor = UDim2.fromOffset(24, 24), UDim2.fromOffset(info.x, 6), false
+	b.BackgroundColor3, b.BorderSizePixel = Color3.fromRGB(30, 30, 38), 0
+	b.Font, b.TextSize, b.TextColor3 = Enum.Font.GothamBold, 12, Color3.fromRGB(220, 220, 232)
 	b.Text = info.t
 	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
 	b.MouseButton1Click:Connect(function() stepPrio(info.d) end)
 end
+pRow.MouseEnter:Connect(function() tw(pRow, 0.14, { BackgroundColor3 = Color3.fromRGB(26, 26, 34) }) end)
+pRow.MouseLeave:Connect(function() tw(pRow, 0.14, { BackgroundColor3 = Color3.fromRGB(20, 20, 26) }) end)
+pRow.MouseButton1Click:Connect(function() pOverlay.Visible = not pOverlay.Visible end)
 
-pRow.MouseEnter:Connect(function() tw(pRow, 0.15, {BackgroundColor3 = Color3.fromRGB(27, 27, 32)}) end)
-pRow.MouseLeave:Connect(function() tw(pRow, 0.15, {BackgroundColor3 = Color3.fromRGB(22, 22, 26)}) end)
-pRow.MouseButton1Click:Connect(function() pPop.Visible = not pPop.Visible end)
+-- Стратегия подбора слов
+local stBox = Instance.new("Frame", pCfg)
+stBox.Size, stBox.Position = UDim2.new(1, 0, 0, 54), UDim2.fromOffset(0, 88)
+stBox.BackgroundColor3, stBox.BorderSizePixel = Color3.fromRGB(20, 20, 26), 0
+Instance.new("UICorner", stBox).CornerRadius = UDim.new(0, 9)
+Instance.new("UIStroke", stBox).Color = Color3.fromRGB(36, 36, 44)
 
--- Селектор режима (3 сегмента)
-local mFrame = Instance.new("Frame", f)
-mFrame.Size, mFrame.Position = UDim2.new(1, -24, 0, 34), UDim2.fromOffset(12, 352)
-mFrame.BackgroundColor3, mFrame.BorderSizePixel = Color3.fromRGB(20, 20, 24), 0
-Instance.new("UICorner", mFrame).CornerRadius = UDim.new(0, 8)
-Instance.new("UIStroke", mFrame).Color = Color3.fromRGB(36, 36, 42)
+local stTitle = Instance.new("TextLabel", stBox)
+stTitle.Size, stTitle.Position, stTitle.BackgroundTransparency = UDim2.new(1, -16, 0, 16), UDim2.fromOffset(10, 4), 1
+stTitle.Font, stTitle.TextSize, stTitle.TextColor3 = Enum.Font.GothamBold, 10, Color3.fromRGB(145, 145, 165)
+stTitle.TextXAlignment, stTitle.Text = Enum.TextXAlignment.Left, "СТРАТЕГИЯ ПОДБОРА"
 
-local mList = { {id="legit", txt="LEGIT"}, {id="superlegit", txt="SUPER"}, {id="rage", txt="RAGE"} }
-local mBtns = {}
-for idx, info in ipairs(mList) do
-	local b = Instance.new("TextButton", mFrame)
-	b.Size = UDim2.new(1/3, -4, 1, -6)
-	b.Position = UDim2.new((idx-1)/3, idx == 1 and 3 or 2, 0, 3)
+local STRATS = { {id="freq", txt="Частые"}, {id="random", txt="Рандом"}, {id="short", txt="Короткие"}, {id="long", txt="Длинные"} }
+local stBtns = {}
+local function syncStratUI(fast)
+	local th = curTheme()
+	local d = fast and 0.01 or 0.18
+	for _, info in ipairs(STRATS) do
+		local act = (info.id == Cfg.strategy)
+		tw(stBtns[info.id], d, {
+			BackgroundColor3 = act and th.dark or Color3.fromRGB(26, 26, 34),
+			TextColor3 = act and th.accent or Color3.fromRGB(155, 155, 172)
+		})
+	end
+end
+table.insert(themeCallbacks, function(_, d) syncStratUI(d <= 0.02) end)
+
+for idx, info in ipairs(STRATS) do
+	local b = Instance.new("TextButton", stBox)
+	b.Size = UDim2.new(0.25, -6, 0, 24)
+	b.Position = UDim2.new((idx - 1) * 0.25, idx == 1 and 6 or 3, 0, 23)
 	b.AutoButtonColor, b.BorderSizePixel = false, 0
-	b.Font, b.TextSize, b.Text = Enum.Font.GothamBold, 11, info.txt
+	b.Font, b.TextSize, b.Text = Enum.Font.GothamBold, 10, info.txt
 	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-	mBtns[info.id] = b
+	stBtns[info.id] = b
 	b.MouseButton1Click:Connect(function()
-		Cfg.mode = info.id
-		for k, btnObj in pairs(mBtns) do
-			local active = (k == Cfg.mode)
-			tw(btnObj, 0.2, {
-				BackgroundColor3 = active and Color3.fromRGB(46, 46, 54) or Color3.fromRGB(20, 20, 24),
-				TextColor3 = active and Color3.fromRGB(245, 245, 250) or Color3.fromRGB(135, 135, 145)
-			})
-		end
+		Cfg.strategy = info.id
+		syncStratUI(false) bumpVer() saveConfig()
 	end)
 end
-for k, btnObj in pairs(mBtns) do
-	local active = (k == Cfg.mode)
-	btnObj.BackgroundColor3 = active and Color3.fromRGB(46, 46, 54) or Color3.fromRGB(20, 20, 24)
-	btnObj.TextColor3 = active and Color3.fromRGB(245, 245, 250) or Color3.fromRGB(135, 135, 145)
+
+makeToggle(pCfg, 150, "Авто-выбор буквы", Cfg.choose, function(on) Cfg.choose = on end)
+makeToggle(pCfg, 190, "Показывать ввод в поле", Cfg.show, function(on) Cfg.show = on end)
+
+-- Выбор темы оформления
+local thBox = Instance.new("Frame", pCfg)
+thBox.Size, thBox.Position = UDim2.new(1, 0, 0, 68), UDim2.fromOffset(0, 232)
+thBox.BackgroundColor3, thBox.BorderSizePixel = Color3.fromRGB(20, 20, 26), 0
+Instance.new("UICorner", thBox).CornerRadius = UDim.new(0, 10)
+Instance.new("UIStroke", thBox).Color = Color3.fromRGB(36, 36, 44)
+
+local thTitle = Instance.new("TextLabel", thBox)
+thTitle.Size, thTitle.Position, thTitle.BackgroundTransparency = UDim2.new(1, -20, 0, 18), UDim2.fromOffset(10, 6), 1
+thTitle.Font, thTitle.TextSize, thTitle.TextColor3 = Enum.Font.GothamBold, 10, Color3.fromRGB(145, 145, 165)
+thTitle.TextXAlignment = Enum.TextXAlignment.Left
+
+local thDots = {}
+local function syncThemeDots()
+	thTitle.Text = "ТЕМА ИНТЕРФЕЙСА — " .. string.upper(curTheme().name)
+	for id, stObj in pairs(thDots) do
+		stObj.Thickness = (id == Cfg.theme) and 2.5 or 1
+		stObj.Color = (id == Cfg.theme) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(50, 50, 62)
+	end
 end
 
--- Кнопка мгновенного ответа
-local actBtn = Instance.new("TextButton", f)
-actBtn.Size, actBtn.Position, actBtn.AutoButtonColor = UDim2.new(1, -24, 0, 36), UDim2.fromOffset(12, 394), false
-actBtn.BackgroundColor3, actBtn.BorderSizePixel = Color3.fromRGB(32, 32, 38), 0
-actBtn.Font, actBtn.TextSize, actBtn.TextColor3 = Enum.Font.GothamBold, 12, Color3.fromRGB(242, 242, 248)
-actBtn.Text = "Ответить мгновенно"
-Instance.new("UICorner", actBtn).CornerRadius = UDim.new(0, 8)
-local actSt = Instance.new("UIStroke", actBtn) actSt.Color = Color3.fromRGB(58, 58, 66)
+for idx, id in ipairs(THEME_ORDER) do
+	local info = THEMES[id]
+	local b = Instance.new("TextButton", thBox)
+	b.Size = UDim2.fromOffset(48, 28)
+	b.Position = UDim2.fromOffset(10 + (idx - 1) * 56, 30)
+	b.BackgroundColor3, b.BorderSizePixel, b.AutoButtonColor, b.Text = info.accent, 0, false, ""
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+	local stObj = Instance.new("UIStroke", b)
+	thDots[id] = stObj
+	b.MouseButton1Click:Connect(function()
+		Cfg.theme = id
+		applyTheme(false)
+		syncThemeDots()
+		saveConfig()
+	end)
+end
 
-actBtn.MouseEnter:Connect(function() tw(actBtn, 0.15, {BackgroundColor3 = Color3.fromRGB(42, 42, 50)}) end)
-actBtn.MouseLeave:Connect(function() tw(actBtn, 0.15, {BackgroundColor3 = Color3.fromRGB(32, 32, 38)}) end)
-actBtn.MouseButton1Click:Connect(function()
-	tw(actBtn, 0.08, {BackgroundColor3 = Color3.fromRGB(65, 65, 75)})
-	task.delay(0.12, function() tw(actBtn, 0.2, {BackgroundColor3 = Color3.fromRGB(32, 32, 38)}) end)
-	if G.phase == "playing" and G.turn == G.you and Dict.ok then
-		local w = pick(G.let)
-		if w then S.used[w] = true submit(w) end
+-- === ВКЛАДКА 3: СЛОВАРЬ ===
+local pDict = pages.dict
+
+local statValLbls = {}
+local STAT_DEFS = { { id = "total", title = "В БАЗЕ" }, { id = "learned", title = "ВЫУЧЕНО" }, { id = "bad", title = "В БАНЕ" } }
+for idx, info in ipairs(STAT_DEFS) do
+	local card = Instance.new("Frame", pDict)
+	card.Size = UDim2.new(1/3, -6, 0, 58)
+	card.Position = UDim2.new((idx - 1) / 3, idx == 1 and 0 or 4, 0, 0)
+	card.BackgroundColor3, card.BorderSizePixel = Color3.fromRGB(20, 20, 26), 0
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 9)
+	Instance.new("UIStroke", card).Color = Color3.fromRGB(36, 36, 44)
+
+	local vl = Instance.new("TextLabel", card)
+	vl.Size, vl.Position, vl.BackgroundTransparency = UDim2.new(1, 0, 0, 28), UDim2.fromOffset(0, 7), 1
+	vl.Font, vl.TextSize, vl.Text = Enum.Font.GothamBold, 16, "0"
+	regTheme(vl, "TextColor3", "accent")
+	statValLbls[info.id] = vl
+
+	local tl = Instance.new("TextLabel", card)
+	tl.Size, tl.Position, tl.BackgroundTransparency = UDim2.new(1, 0, 0, 16), UDim2.fromOffset(0, 35), 1
+	tl.Font, tl.TextSize, tl.TextColor3 = Enum.Font.GothamBold, 9, Color3.fromRGB(145, 145, 162)
+	tl.Text = info.title
+end
+
+local wordInput = Instance.new("TextBox", pDict)
+wordInput.Size, wordInput.Position = UDim2.new(1, 0, 0, 38), UDim2.fromOffset(0, 68)
+wordInput.BackgroundColor3, wordInput.BorderSizePixel = Color3.fromRGB(20, 20, 26), 0
+wordInput.Font, wordInput.TextSize = Enum.Font.GothamMedium, 12
+wordInput.TextColor3, wordInput.PlaceholderColor3 = Color3.fromRGB(245, 245, 252), Color3.fromRGB(115, 115, 132)
+wordInput.PlaceholderText = "Введи русское слово..."
+wordInput.Text, wordInput.ClearTextOnFocus = "", false
+Instance.new("UICorner", wordInput).CornerRadius = UDim.new(0, 9)
+Instance.new("UIStroke", wordInput).Color = Color3.fromRGB(44, 44, 54)
+
+local function makeDictBtn(x, y, w, txt, isAccent)
+	local b = Instance.new("TextButton", pDict)
+	b.Size, b.Position, b.AutoButtonColor = UDim2.fromOffset(w, 36), UDim2.fromOffset(x, y), false
+	b.BorderSizePixel = 0
+	b.Font, b.TextSize, b.Text = Enum.Font.GothamBold, 12, txt
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 9)
+	if isAccent then
+		regTheme(b, "BackgroundColor3", "dark")
+		regTheme(b, "TextColor3", "accent")
+		local st = Instance.new("UIStroke", b)
+		regTheme(st, "Color", "accent")
+	else
+		b.BackgroundColor3 = Color3.fromRGB(24, 24, 32)
+		b.TextColor3 = Color3.fromRGB(220, 220, 234)
+		Instance.new("UIStroke", b).Color = Color3.fromRGB(42, 42, 52)
+		b.MouseEnter:Connect(function() tw(b, 0.14, { BackgroundColor3 = Color3.fromRGB(34, 34, 44) }) end)
+		b.MouseLeave:Connect(function() tw(b, 0.14, { BackgroundColor3 = Color3.fromRGB(24, 24, 32) }) end)
+	end
+	return b
+end
+
+local addBtn = makeDictBtn(0, 114, 142, "+ В словарь", true)
+local banBtn = makeDictBtn(150, 114, 142, "× В чёрный список", false)
+local banLastBtn = makeDictBtn(0, 158, 292, "Забанить последнее слово", false)
+local clrBadBtn = makeDictBtn(0, 202, 292, "Очистить чёрный список", false)
+
+addBtn.MouseButton1Click:Connect(function()
+	local ok, res = learnWord(wordInput.Text, true)
+	if ok then
+		wordInput.Text = ""
+		notify("Добавлено: " .. res)
+	else
+		notify(res)
 	end
 end)
+banBtn.MouseButton1Click:Connect(function()
+	local ok, res = banWord(wordInput.Text)
+	if ok then
+		wordInput.Text = ""
+		notify("Забанено: " .. res)
+	else
+		notify(res)
+	end
+end)
+banLastBtn.MouseButton1Click:Connect(function()
+	if S.last and S.last ~= "-" then
+		local ok, res = banWord(S.last)
+		notify(ok and ("В бане: " .. res) or res)
+	else
+		notify("Ещё не было слов")
+	end
+end)
+clrBadBtn.MouseButton1Click:Connect(function()
+	clearBadWords()
+	notify("Чёрный список очищен")
+end)
 
--- Плавное скрытие/показ окна на K
+local hintLbl = Instance.new("TextLabel", pDict)
+hintLbl.Size, hintLbl.Position, hintLbl.BackgroundTransparency = UDim2.new(1, 0, 0, 50), UDim2.fromOffset(0, 248), 1
+hintLbl.Font, hintLbl.TextSize, hintLbl.TextColor3 = Enum.Font.GothamMedium, 10, Color3.fromRGB(130, 130, 148)
+hintLbl.TextWrapped, hintLbl.TextXAlignment, hintLbl.TextYAlignment = true, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
+hintLbl.Text = "Самообучение активно: все принятые сервером слова автоматически сохраняются в getman_learned.txt, а отклонённые — в getman_bad.txt."
+
+-- Применение стартовых состояний UI
+syncPrioUI()
+syncThemeDots()
+applyTheme(true)
+switchTab("main")
+
+-- Скрытие/показ окна на K
 local shown = true
-UIS.InputBegan:Connect(function(i, g)
-	if not g and i.KeyCode == Enum.KeyCode.K then
-		shown = not shown
-		if shown then
-			f.Visible = true
-			tw(uScale, 0.28, {Scale = 1}, Enum.EasingStyle.Back)
-		else
-			pPop.Visible = false
-			tw(uScale, 0.18, {Scale = 0.85}, Enum.EasingStyle.Quad)
-			task.delay(0.18, function() if not shown then f.Visible = false end end)
-		end
+local function toggleVisible()
+	shown = not shown
+	if shown then
+		f.Visible = true
+		tw(uScale, 0.28, { Scale = 1 }, Enum.EasingStyle.Back)
+	else
+		pOverlay.Visible = false
+		tw(uScale, 0.18, { Scale = 0.86 }, Enum.EasingStyle.Quad)
+		task.delay(0.18, function() if not shown and f and f.Parent then f.Visible = false end end)
+	end
+end
+kBadge.MouseButton1Click:Connect(toggleVisible)
+
+bind(UIS.InputBegan, function(i, g)
+	if alive() and not g and i.KeyCode == Enum.KeyCode.K then
+		toggleVisible()
 	end
 end)
 
+-- === ЦИКЛ ОБНОВЛЕНИЯ ИНТЕРФЕЙСА ===
 task.spawn(function()
 	Action:FireServer("sync")
+	local lastVer = -1
+	local pulse = false
 	while alive() do
 		letBox.Text = G.let ~= "" and ruUp(G.let) or "-"
 		sLbl.Text = string.format("База: %d  |  Решено: %d\nСлово: %s", Dict.total, S.won, S.last)
-		task.wait(0.2)
+
+		local stTxt
+		if not Dict.ok then
+			stTxt = "● Загрузка базы..."
+		elseif not Cfg.solve then
+			stTxt = "○ Авто-ответ выключен"
+		elseif S.typing then
+			stTxt = "● Печатаю: " .. S.typingWord
+		elseif G.phase == "choosing" and G.chr == G.you then
+			stTxt = "● Выбор буквы..."
+		elseif G.phase == "playing" and G.turn == G.you then
+			stTxt = "● Твой ход — подбираю..."
+		elseif G.phase == "playing" then
+			stTxt = "○ Ожидание соперника"
+		else
+			stTxt = "○ В лобби"
+		end
+		statusBadge.Text = stTxt
+
+		pulse = not pulse
+		if Cfg.solve and Dict.ok then
+			tw(dotGlow, 0.4, { Size = pulse and UDim2.fromOffset(16, 16) or UDim2.fromOffset(10, 10), BackgroundTransparency = pulse and 0.72 or 0.88 })
+		else
+			tw(dotGlow, 0.3, { BackgroundTransparency = 1 })
+		end
+
+		statValLbls.total.Text = tostring(Dict.total)
+		statValLbls.learned.Text = tostring(#Dict.learned)
+		statValLbls.bad.Text = tostring(#Dict.badList)
+
+		if Dict.ok and lastVer ~= S.ver then
+			lastVer = S.ver
+			local cands = (G.let ~= "") and pickCandidates(G.let, 3) or {}
+			for i = 1, 3 do
+				candWords[i] = cands[i]
+				candBtns[i].Text = cands[i] or "—"
+			end
+		end
+
+		task.wait(0.25)
 	end
 end)
