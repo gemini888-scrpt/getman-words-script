@@ -1,4 +1,4 @@
--- getman words v2.6 (static 3 hints + no-click labels + nominative nouns & infinitive verbs v11 + Lua 5.1)
+-- getman words v2.6 (fast legit typing + static 3 hints + nouns & infinitives v11 + Lua 5.1)
 if type(getgenv) == "function" and type(getgenv().__GWCleanup) == "function" then
 	pcall(getgenv().__GWCleanup)
 end
@@ -92,7 +92,15 @@ local OBSIDIAN = {
 	text = Color3.fromRGB(15, 15, 20),
 }
 
-local TYPING = { T = {0.85, 1.70}, C = {0.15, 0.30}, TYPO = 0.20, PAUSE = 0.25, END = {0.25, 0.50} }
+-- Ускоренные легитные тайминги
+local TYPING = {
+	T = {0.50, 1.05},
+	C = {0.09, 0.19},
+	TYPO = 0.18,
+	PAUSE = 0.20,
+	END = {0.14, 0.28},
+}
+
 local BAD_END = { ["й"]=true, ["ь"]=true, ["ъ"]=true, ["ы"]=true }
 local HARD_END = { ["ц"]=true, ["щ"]=true, ["ш"]=true, ["э"]=true, ["ю"]=true, ["я"]=true, ["ф"]=true, ["х"]=true }
 local PRIO_LIST = { "", "а","б","в","г","д","е","ж","з","и","й","к","л","м","н","о","п","р","с","т","у","ф","х","ц","ч","ш","щ","э","ю","я" }
@@ -619,7 +627,7 @@ local function doTurn(key)
 
 	local retry = S.tr > 0
 	if retry then
-		task.wait(rnd(0.65, 1.15))
+		task.wait(rnd(0.40, 0.75))
 	else
 		task.wait(rnd(TYPING.T[1], TYPING.T[2]))
 	end
@@ -646,17 +654,17 @@ local function doTurn(key)
 
 		if typoIdx == i then
 			typeText(pref .. typoChar(curCh))
-			task.wait(rnd(0.18, 0.36))
+			task.wait(rnd(0.12, 0.24))
 			if stop() then S.plan = nil S.typing = false return end
 			typeText(pref)
-			task.wait(rnd(0.12, 0.25))
+			task.wait(rnd(0.08, 0.16))
 			if stop() then S.plan = nil S.typing = false return end
 		end
 
 		typeText(string.sub(suf, 1, (o2 and o2 - 1) or #suf))
 
 		if pauseIdx == i then
-			task.wait(rnd(0.25, 0.50))
+			task.wait(rnd(0.16, 0.32))
 		end
 
 		task.wait(rnd(TYPING.C[1], TYPING.C[2]))
@@ -1429,7 +1437,7 @@ bind(Run.Heartbeat, function(dt)
 					if ruLow(tostring(chLet)) == Cfg.prio then c = Cfg.prio break end
 				end
 			end
-			task.delay(rnd(0.7, 1.4), function()
+			task.delay(rnd(0.5, 1.0), function()
 				if alive() and G.phase == "choosing" then Action:FireServer("choose", c) end
 			end)
 		end
