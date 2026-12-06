@@ -1,4 +1,4 @@
--- getman words v2.7 (balanced legit speed + single full-width static hint + nouns & infinitives v11 + Lua 5.1)
+-- getman words v2.9 (clean obsidian UI + always-on auto-letter & safe endings + balanced legit speed + Lua 5.1)
 if type(getgenv) == "function" and type(getgenv().__GWCleanup) == "function" then
 	pcall(getgenv().__GWCleanup)
 end
@@ -76,8 +76,8 @@ end
 local Cfg = {
 	solve = true,
 	strategy = "random", -- short | random | long
-	choose = true,
-	safe = true,
+	choose = true,       -- всегда включено
+	safe = true,         -- всегда включено
 	show = true,
 	tries = 100,
 	prio = "",
@@ -92,7 +92,6 @@ local OBSIDIAN = {
 	text = Color3.fromRGB(15, 15, 20),
 }
 
--- Сбалансированные легитные тайминги
 local TYPING = {
 	T = {0.65, 1.30},
 	C = {0.12, 0.24},
@@ -130,6 +129,8 @@ local function loadConfig()
 			Cfg.strategy = "random"
 		end
 	end
+	Cfg.choose = true
+	Cfg.safe = true
 end
 loadConfig()
 
@@ -719,7 +720,7 @@ local function cleanup()
 end
 if type(getgenv) == "function" then getgenv().__GWCleanup = cleanup end
 
-local FULL_H, MINI_H = 492, 42
+local FULL_H, MINI_H = 454, 42
 local f = Instance.new("Frame", gui)
 f.AnchorPoint = Vector2.new(0, 0)
 f.Size, f.Position = UDim2.fromOffset(316, FULL_H), UDim2.new(0.02, 0, 0.18, 0)
@@ -799,7 +800,7 @@ local vBadge = Instance.new("TextLabel", hdr)
 vBadge.Size, vBadge.Position = UDim2.fromOffset(32, 17), UDim2.fromOffset(136, 13)
 vBadge.BackgroundColor3, vBadge.BorderSizePixel = Color3.fromRGB(255, 255, 255), 0
 vBadge.Font, vBadge.TextSize, vBadge.TextColor3 = Enum.Font.GothamBold, 10, OBSIDIAN.text
-vBadge.Text = "v2.7"
+vBadge.Text = "v2.9"
 Instance.new("UICorner", vBadge).CornerRadius = UDim.new(0, 5)
 makeObsidianGrad(vBadge, "accent", 0, false)
 
@@ -946,7 +947,7 @@ for idx, info in ipairs(TAB_LIST) do
 	tabBtns[info.id] = b
 
 	local pg = Instance.new("Frame", body)
-	pg.Size, pg.Position, pg.BackgroundTransparency = UDim2.new(1, -24, 0, 310), UDim2.fromOffset(12, 128), 1
+	pg.Size, pg.Position, pg.BackgroundTransparency = UDim2.new(1, -24, 0, 276), UDim2.fromOffset(12, 128), 1
 	pg.Visible = (info.id == "main")
 	pages[info.id] = pg
 
@@ -1088,18 +1089,9 @@ makeToggle(pMain, 0, 118, nil, 32, "Авто-ответ", Cfg.solve, function(on
 	if not on then S.plan = nil S.typing = false end
 end)
 
-makeToggle(pMain, 0, 156, 143, 32, "Без плохих", Cfg.safe, function(on)
-	Cfg.safe = on
-	bumpVer()
-end)
-
-makeToggle(pMain, 149, 156, 143, 32, "Авто-буква", Cfg.choose, function(on)
-	Cfg.choose = on
-end)
-
 -- === ВЫБОР ПРИОРИТЕТА БУКВЫ КЛИКОМ (БЕЗ СТРЕЛОЧЕК) ===
 local pRow = Instance.new("TextButton", pMain)
-pRow.Size, pRow.Position, pRow.AutoButtonColor = UDim2.new(1, 0, 0, 32), UDim2.fromOffset(0, 194), false
+pRow.Size, pRow.Position, pRow.AutoButtonColor = UDim2.new(1, 0, 0, 32), UDim2.fromOffset(0, 156), false
 pRow.BackgroundColor3, pRow.BackgroundTransparency, pRow.BorderSizePixel, pRow.Text = Color3.fromRGB(20, 20, 26), 0.15, 0, ""
 Instance.new("UICorner", pRow).CornerRadius = UDim.new(0, 9)
 Instance.new("UIStroke", pRow).Color = Color3.fromRGB(40, 40, 50)
@@ -1119,7 +1111,7 @@ Instance.new("UICorner", pValBadge).CornerRadius = UDim.new(0, 6)
 Instance.new("UIStroke", pValBadge).Color = Color3.fromRGB(52, 52, 64)
 
 local pOverlay = Instance.new("Frame", f)
-pOverlay.Size, pOverlay.Position = UDim2.new(1, -16, 0, 310), UDim2.fromOffset(8, 172)
+pOverlay.Size, pOverlay.Position = UDim2.new(1, -16, 0, 302), UDim2.fromOffset(8, 142)
 pOverlay.BackgroundColor3, pOverlay.BorderSizePixel = Color3.fromRGB(16, 16, 20), 0
 pOverlay.Visible, pOverlay.ZIndex = false, 30
 Instance.new("UICorner", pOverlay).CornerRadius = UDim.new(0, 12)
@@ -1128,12 +1120,12 @@ poSt.Color, poSt.Thickness = Color3.fromRGB(255, 255, 255), 1.2
 makeObsidianGrad(poSt, "accent", 45, false)
 
 local poTitle = Instance.new("TextLabel", pOverlay)
-poTitle.Size, poTitle.Position, poTitle.BackgroundTransparency = UDim2.new(1, -44, 0, 26), UDim2.fromOffset(12, 4), 1
+poTitle.Size, poTitle.Position, poTitle.BackgroundTransparency = UDim2.new(1, -44, 0, 24), UDim2.fromOffset(12, 4), 1
 poTitle.Font, poTitle.TextSize, poTitle.TextColor3 = Enum.Font.GothamBold, 12, Color3.fromRGB(244, 244, 252)
 poTitle.TextXAlignment, poTitle.Text, poTitle.ZIndex = Enum.TextXAlignment.Left, "Приоритетная последняя буква", 31
 
 local poClose = Instance.new("TextButton", pOverlay)
-poClose.Size, poClose.Position = UDim2.fromOffset(22, 22), UDim2.new(1, -28, 0, 6)
+poClose.Size, poClose.Position = UDim2.fromOffset(22, 22), UDim2.new(1, -28, 0, 5)
 poClose.BackgroundColor3, poClose.BorderSizePixel, poClose.AutoButtonColor = Color3.fromRGB(28, 28, 36), 0, false
 poClose.Font, poClose.TextSize, poClose.TextColor3 = Enum.Font.GothamBold, 12, Color3.fromRGB(205, 205, 220)
 poClose.Text, poClose.ZIndex = "×", 31
@@ -1141,7 +1133,7 @@ Instance.new("UICorner", poClose).CornerRadius = UDim.new(0, 6)
 poClose.MouseButton1Click:Connect(function() pOverlay.Visible = false end)
 
 local offBtn = Instance.new("TextButton", pOverlay)
-offBtn.Size, offBtn.Position, offBtn.AutoButtonColor = UDim2.new(1, -20, 0, 26), UDim2.fromOffset(10, 34), false
+offBtn.Size, offBtn.Position, offBtn.AutoButtonColor = UDim2.new(1, -20, 0, 24), UDim2.fromOffset(10, 32), false
 offBtn.BorderSizePixel, offBtn.ZIndex = 0, 31
 offBtn.Font, offBtn.TextSize = Enum.Font.GothamBold, 11
 offBtn.Text = "ВЫКЛ (Без приоритета)"
@@ -1171,8 +1163,8 @@ for i = 2, #PRIO_LIST do
 	local idx0 = i - 2
 	local col, row = idx0 % 6, math.floor(idx0 / 6)
 	local b = Instance.new("TextButton", pOverlay)
-	b.Size = UDim2.fromOffset(42, 42)
-	b.Position = UDim2.fromOffset(11 + col * 47, 66 + row * 47)
+	b.Size = UDim2.fromOffset(42, 40)
+	b.Position = UDim2.fromOffset(11 + col * 47, 62 + row * 46)
 	b.AutoButtonColor, b.BorderSizePixel, b.ZIndex = false, 0, 31
 	b.Font, b.TextSize, b.Text = Enum.Font.GothamBold, 13, ruUp(ch)
 	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
@@ -1190,7 +1182,7 @@ pRow.MouseButton1Click:Connect(function() pOverlay.Visible = not pOverlay.Visibl
 
 -- === ВЫБОР ТИПА СЛОВА (КОРОТКОЕ / РАНДОМ / ДЛИННОЕ) ===
 local mFrame = Instance.new("Frame", pMain)
-mFrame.Size, mFrame.Position = UDim2.new(1, 0, 0, 34), UDim2.fromOffset(0, 232)
+mFrame.Size, mFrame.Position = UDim2.new(1, 0, 0, 34), UDim2.fromOffset(0, 194)
 mFrame.BackgroundColor3, mFrame.BackgroundTransparency, mFrame.BorderSizePixel = Color3.fromRGB(18, 18, 24), 0.15, 0
 Instance.new("UICorner", mFrame).CornerRadius = UDim.new(0, 9)
 Instance.new("UIStroke", mFrame).Color = Color3.fromRGB(40, 40, 50)
@@ -1230,7 +1222,7 @@ end
 
 -- === КНОПКА МГНОВЕННОГО ОТВЕТА ===
 local actBtn = Instance.new("TextButton", pMain)
-actBtn.Size, actBtn.Position, actBtn.AutoButtonColor = UDim2.new(1, 0, 0, 36), UDim2.fromOffset(0, 274), false
+actBtn.Size, actBtn.Position, actBtn.AutoButtonColor = UDim2.new(1, 0, 0, 36), UDim2.fromOffset(0, 236), false
 actBtn.BackgroundColor3, actBtn.BorderSizePixel = Color3.fromRGB(255, 255, 255), 0
 actBtn.Font, actBtn.TextSize, actBtn.TextColor3 = Enum.Font.GothamBold, 13, OBSIDIAN.text
 actBtn.Text = "⚡ Ответить мгновенно"
@@ -1338,16 +1330,16 @@ clrBadBtn.MouseButton1Click:Connect(function()
 end)
 
 local infoCard = Instance.new("Frame", pDict)
-infoCard.Size, infoCard.Position = UDim2.new(1, 0, 0, 74), UDim2.fromOffset(0, 228)
+infoCard.Size, infoCard.Position = UDim2.new(1, 0, 0, 46), UDim2.fromOffset(0, 228)
 infoCard.BackgroundColor3, infoCard.BackgroundTransparency, infoCard.BorderSizePixel = Color3.fromRGB(20, 20, 26), 0.25, 0
 Instance.new("UICorner", infoCard).CornerRadius = UDim.new(0, 10)
 Instance.new("UIStroke", infoCard).Color = Color3.fromRGB(38, 38, 48)
 
 local hintLbl = Instance.new("TextLabel", infoCard)
-hintLbl.Size, hintLbl.Position, hintLbl.BackgroundTransparency = UDim2.new(1, -20, 1, -14), UDim2.fromOffset(10, 7), 1
+hintLbl.Size, hintLbl.Position, hintLbl.BackgroundTransparency = UDim2.new(1, -18, 1, -10), UDim2.fromOffset(9, 5), 1
 hintLbl.Font, hintLbl.TextSize, hintLbl.TextColor3 = Enum.Font.GothamMedium, 10, Color3.fromRGB(150, 150, 168)
-hintLbl.LineHeight = 1.22
-hintLbl.TextWrapped, hintLbl.TextXAlignment, hintLbl.TextYAlignment = true, Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
+hintLbl.LineHeight = 1.18
+hintLbl.TextWrapped, hintLbl.TextXAlignment, hintLbl.TextYAlignment = true, Enum.TextXAlignment.Left, Enum.TextYAlignment.Center
 hintLbl.Text = Dict.info
 
 syncPrioUI()
