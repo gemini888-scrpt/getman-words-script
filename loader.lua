@@ -1,4 +1,4 @@
--- getman words v2.6 (fast legit typing + static 3 hints + nouns & infinitives v11 + Lua 5.1)
+-- getman words v2.7 (balanced legit speed + single full-width static hint + nouns & infinitives v11 + Lua 5.1)
 if type(getgenv) == "function" and type(getgenv().__GWCleanup) == "function" then
 	pcall(getgenv().__GWCleanup)
 end
@@ -92,13 +92,13 @@ local OBSIDIAN = {
 	text = Color3.fromRGB(15, 15, 20),
 }
 
--- Ускоренные легитные тайминги
+-- Сбалансированные легитные тайминги
 local TYPING = {
-	T = {0.50, 1.05},
-	C = {0.09, 0.19},
-	TYPO = 0.18,
-	PAUSE = 0.20,
-	END = {0.14, 0.28},
+	T = {0.65, 1.30},
+	C = {0.12, 0.24},
+	TYPO = 0.19,
+	PAUSE = 0.22,
+	END = {0.20, 0.38},
 }
 
 local BAD_END = { ["й"]=true, ["ь"]=true, ["ъ"]=true, ["ы"]=true }
@@ -218,7 +218,7 @@ local S = {
 	used = {}, bad = {}, req = 0, tr = 0,
 	tKey = nil, cKey = nil, pend = nil, plan = nil,
 	last = "-", won = 0, typing = false, typingWord = "",
-	ver = 0, hints = {}, hintKey = ""
+	ver = 0, hint = nil, hintKey = ""
 }
 local function bumpVer() S.ver = S.ver + 1 end
 
@@ -481,7 +481,7 @@ bind(State.OnClientEvent, function(p)
 		local mk = tostring(G.tid) .. ":" .. tostring(G.gen)
 		if G.mk ~= mk then
 			G.mk, S.used, S.tKey, S.cKey, S.pend, S.plan, S.typing, G.tSeq = mk, {}, nil, nil, nil, nil, false, 0
-			S.hints, S.hintKey = {}, ""
+			S.hint, S.hintKey = nil, ""
 			bumpVer()
 		elseif oldLet ~= G.let then
 			bumpVer()
@@ -510,7 +510,7 @@ bind(State.OnClientEvent, function(p)
 		S.pend = nil
 	elseif p.kind == "result" then
 		G.phase, G.turn, S.pend, S.plan, S.typing = "finished", nil, nil, nil, false
-		S.hints, S.hintKey = {}, ""
+		S.hint, S.hintKey = nil, ""
 		bumpVer()
 	end
 end)
@@ -590,13 +590,9 @@ end
 
 local function pick(pref)
 	local p = ruLow(pref)
-	if p == ruLow(G.let) and #S.hints > 0 then
-		for i = 1, 3 do
-			local hw = S.hints[i]
-			if hw and #hw > #p and string.sub(hw, 1, #p) == p and not S.used[hw] and not S.bad[hw] and not Dict.bad[hw] then
-				return hw
-			end
-		end
+	local hw = S.hint
+	if p == ruLow(G.let) and hw and #hw > #p and string.sub(hw, 1, #p) == p and not S.used[hw] and not S.bad[hw] and not Dict.bad[hw] then
+		return hw
 	end
 	local list = pickCandidates(pref, 1)
 	return list[1]
@@ -627,7 +623,7 @@ local function doTurn(key)
 
 	local retry = S.tr > 0
 	if retry then
-		task.wait(rnd(0.40, 0.75))
+		task.wait(rnd(0.50, 0.90))
 	else
 		task.wait(rnd(TYPING.T[1], TYPING.T[2]))
 	end
@@ -654,17 +650,17 @@ local function doTurn(key)
 
 		if typoIdx == i then
 			typeText(pref .. typoChar(curCh))
-			task.wait(rnd(0.12, 0.24))
+			task.wait(rnd(0.15, 0.28))
 			if stop() then S.plan = nil S.typing = false return end
 			typeText(pref)
-			task.wait(rnd(0.08, 0.16))
+			task.wait(rnd(0.10, 0.20))
 			if stop() then S.plan = nil S.typing = false return end
 		end
 
 		typeText(string.sub(suf, 1, (o2 and o2 - 1) or #suf))
 
 		if pauseIdx == i then
-			task.wait(rnd(0.16, 0.32))
+			task.wait(rnd(0.20, 0.40))
 		end
 
 		task.wait(rnd(TYPING.C[1], TYPING.C[2]))
@@ -803,7 +799,7 @@ local vBadge = Instance.new("TextLabel", hdr)
 vBadge.Size, vBadge.Position = UDim2.fromOffset(32, 17), UDim2.fromOffset(136, 13)
 vBadge.BackgroundColor3, vBadge.BorderSizePixel = Color3.fromRGB(255, 255, 255), 0
 vBadge.Font, vBadge.TextSize, vBadge.TextColor3 = Enum.Font.GothamBold, 10, OBSIDIAN.text
-vBadge.Text = "v2.6"
+vBadge.Text = "v2.7"
 Instance.new("UICorner", vBadge).CornerRadius = UDim.new(0, 5)
 makeObsidianGrad(vBadge, "accent", 0, false)
 
@@ -1037,7 +1033,7 @@ sLbl.LineHeight = 1.18
 sLbl.TextXAlignment, sLbl.TextYAlignment = Enum.TextXAlignment.Left, Enum.TextYAlignment.Top
 sLbl.Text = "База: 0  |  Решено: 0\nСлово: -"
 
--- === 3 СТАТИЧНЫЕ ПОДСКАЗКИ (ТОЛЬКО ПРОСМОТР ДЛЯ РУЧНОГО ВВОДА, БЕЗ КЛИКА) ===
+-- === СТАТИЧНАЯ ПОДСКАЗКА (1 ПОЛНОЕ СЛОВО НА ВСЮ ШИРИНУ, БЕЗ КЛИКА) ===
 local candBox = Instance.new("Frame", pMain)
 candBox.Size, candBox.Position = UDim2.new(1, 0, 0, 50), UDim2.fromOffset(0, 62)
 candBox.BackgroundColor3, candBox.BackgroundTransparency, candBox.BorderSizePixel = Color3.fromRGB(20, 20, 26), 0.15, 0
@@ -1047,30 +1043,22 @@ Instance.new("UIStroke", candBox).Color = Color3.fromRGB(40, 40, 50)
 local candTitle = Instance.new("TextLabel", candBox)
 candTitle.Size, candTitle.Position, candTitle.BackgroundTransparency = UDim2.new(1, -16, 0, 14), UDim2.fromOffset(10, 4), 1
 candTitle.Font, candTitle.TextSize, candTitle.TextColor3 = Enum.Font.GothamBold, 9, Color3.fromRGB(145, 145, 165)
-candTitle.TextXAlignment, candTitle.Text = Enum.TextXAlignment.Left, "ПОДСКАЗКИ (3 СЛОВА БЕЗ ПОВТОРЕНИЙ)"
+candTitle.TextXAlignment, candTitle.Text = Enum.TextXAlignment.Left, "ПОДСКАЗКА (БЕЗ ПОВТОРЕНИЙ)"
 
-local candLabels = {}
-for i = 1, 3 do
-	local cl = Instance.new("TextLabel", candBox)
-	cl.Size = UDim2.new(1 / 3, -8, 0, 24)
-	cl.Position = UDim2.new((i - 1) / 3, i == 1 and 8 or 4, 0, 20)
-	cl.BackgroundColor3, cl.BorderSizePixel = Color3.fromRGB(28, 28, 36), 0
-	cl.Font, cl.TextSize, cl.TextColor3 = Enum.Font.GothamBold, 11, Color3.fromRGB(235, 237, 248)
-	cl.TextTruncate = Enum.TextTruncate.AtEnd
-	cl.Text = "—"
-	Instance.new("UICorner", cl).CornerRadius = UDim.new(0, 6)
-	Instance.new("UIStroke", cl).Color = Color3.fromRGB(46, 46, 56)
-	candLabels[i] = cl
-end
+local candLabel = Instance.new("TextLabel", candBox)
+candLabel.Size, candLabel.Position = UDim2.new(1, -16, 0, 24), UDim2.fromOffset(8, 20)
+candLabel.BackgroundColor3, candLabel.BorderSizePixel = Color3.fromRGB(28, 28, 36), 0
+candLabel.Font, candLabel.TextSize, candLabel.TextColor3 = Enum.Font.GothamBold, 12, Color3.fromRGB(240, 242, 252)
+candLabel.Text = "—"
+Instance.new("UICorner", candLabel).CornerRadius = UDim.new(0, 6)
+Instance.new("UIStroke", candLabel).Color = Color3.fromRGB(46, 46, 56)
 
 local function refreshHints(forceReset)
 	local p = ruLow(G.let)
 	if not Dict.ok or p == "" then
-		S.hints = {}
+		S.hint = nil
 		S.hintKey = ""
-		for i = 1, 3 do
-			candLabels[i].Text = "—"
-		end
+		candLabel.Text = "—"
 		return
 	end
 
@@ -1083,43 +1071,16 @@ local function refreshHints(forceReset)
 		tostring(Cfg.prio),
 	}, ":")
 
-	if forceReset or S.hintKey ~= key then
+	local cur = S.hint
+	local curValid = cur and #cur > #p and string.sub(cur, 1, #p) == p and not S.used[cur] and not S.bad[cur] and not Dict.bad[cur]
+
+	if forceReset or S.hintKey ~= key or not curValid then
 		S.hintKey = key
-		S.hints = pickCandidates(p, 3)
-	else
-		local needFill = false
-		for i = 1, 3 do
-			local w = S.hints[i]
-			if not w or #w <= #p or string.sub(w, 1, #p) ~= p or S.used[w] or S.bad[w] or Dict.bad[w] then
-				S.hints[i] = nil
-				needFill = true
-			end
-		end
-		if needFill then
-			local taken = {}
-			for i = 1, 3 do
-				if S.hints[i] then
-					taken[S.hints[i]] = true
-				end
-			end
-			local pool = pickCandidates(p, 12)
-			for i = 1, 3 do
-				if not S.hints[i] then
-					for _, cand in ipairs(pool) do
-						if not taken[cand] then
-							S.hints[i] = cand
-							taken[cand] = true
-							break
-						end
-					end
-				end
-			end
-		end
+		local list = pickCandidates(p, 1)
+		S.hint = list[1]
 	end
 
-	for i = 1, 3 do
-		candLabels[i].Text = S.hints[i] or "—"
-	end
+	candLabel.Text = S.hint or "—"
 end
 
 makeToggle(pMain, 0, 118, nil, 32, "Авто-ответ", Cfg.solve, function(on)
@@ -1437,7 +1398,7 @@ bind(Run.Heartbeat, function(dt)
 					if ruLow(tostring(chLet)) == Cfg.prio then c = Cfg.prio break end
 				end
 			end
-			task.delay(rnd(0.5, 1.0), function()
+			task.delay(rnd(0.6, 1.15), function()
 				if alive() and G.phase == "choosing" then Action:FireServer("choose", c) end
 			end)
 		end
